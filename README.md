@@ -5,50 +5,23 @@ FakeDetector 0.1.0 — локальный CPU-only MVP для предварит
 модификации. Он формирует findings, полноту, объяснимый risk и рекомендацию, но
 не доказывает подделку или подлинность и не заменяет экспертную проверку.
 
-FakeDetector MVP 0.1.0 существует; Stages 1–11 — `DONE / CLOSED`.
-Stage 11 — Post-MVP Normalization & Hardening — `DONE / CLOSED`;
-Macros 0–8 Stage 11 — `DONE / owner accepted`.
-Финальная независимая проверка GPT-6 Astra High и строгая сертификация
-установленного артефакта — `PASS`; замечаний, требующих исправления, нет,
-гарантии MVP A–R сохранены. Владелец открыл Stage 12 — Analyzer Expansion,
-Licensing & Product Validation: `IN_PROGRESS`.
-Указанный `PASS` относится к закрытию Stage 11 и не сертифицирует последующие
-Stage 12 SHA. По решению владельца от 2026-10-19 новая функциональная разработка
-приостановлена до сверки документации и независимого архитектурного review;
-Stage 12 остаётся `IN_PROGRESS`. Принятый baseline включает PR #75 и #76;
-Задание `STAGE13-ML-AASIST-L-IMPLEMENTATION-01` от 2026-10-22 отдельно разрешило
-один experimental measurement-only AASIST-L; остальные направления этой паузой
-не открываются. PR #78 принят владельцем и слит как
-`35ae4d3ca11bfe0bfcfb98954bc43c911e524800`. Runtime-каталог содержит 15 анализаторов:
-5 CORE, 9 исходных experimental и 1 AASIST-L experimental measurement-only.
+MVP 0.1.0 реализован; Stages 1–11 — `DONE / CLOSED`, Stage 12 — `IN_PROGRESS`.
+Строгая сертификация `PASS` относится к закрытию Stage 11 и не сертифицирует
+последующие Stage 12 SHA. Принятые результаты исследований, закрытие Macros 6–7,
+пауза остальных функциональных направлений и отдельный допуск AASIST-L описаны
+в [ROADMAP](docs/ROADMAP.md). Текущая задача M8-R2N — редакционная проверка
+репозитория перед независимым owner review; она не завершает Stage 12.
+
+Runtime-каталог содержит 15 анализаторов: 5 CORE, 9 исходных experimental
+и 1 AASIST-L experimental measurement-only.
 Стандартный профиль включает 4 анализатора, дипломный — 14;
 AASIST-L необязателен, по умолчанию выключен и не участвует в scoring.
-Незавершённые исследования Macro 4 отложены с сохранением исторических результатов;
-Macro 5 не начат и отложен ради завершения ВКР. Независимый инженерный аудит
-Macro 6 — PASS; четыре находки рассмотрены, адресная семантическая ремедиация
-реализована; по дополнительному разрешению владельца исторический guard
-принимает только точную обратную проекцию текста F01 с прежним полным SHA.
-Повторные focused tests и полный quality barrier прошли; Macro 6 —
-DONE / OWNER ACCEPTED / MERGED (PR #79, baseline
-`3d1ef2c0a050fdfa54e782f9c2493160a6d4f7cf`). Stage 12 Macro 7 —
-DONE / OWNER ACCEPTED / CLOSED: M7-R1 — DESIGN ACCEPTED,
-M7-R2 — ENGINEERING ACCEPTED, PR #80 — MERGED, merge SHA
-`04835a67992ec499c4151b6d733adb472ad2a45d`. UX01–UX13 реализованы;
-UX14/UX15 и media preview остаются DEFERRED. По принятой владельцем проверке
-M7-R2/C1 все пять исходных failures закрыты: 3454 passed / 18 skipped,
-coverage 91%, полный quality barrier, sdist provenance, wheel-from-sdist
-и isolated installed smoke — PASS. Ручная браузерная приёмка — 6/6 PASS
-по сообщению OWNER. API и семантика assessment сохранены.
-Новая strict certification для этого SHA не выполнялась.
-Stage 12 остаётся IN_PROGRESS, Macros 4–5 — DEFERRED, Macros 9–10 — NOT_STARTED.
-Macro 8 — IN_PROGRESS: M8-R2H engineering patch ожидает независимого OWNER review.
-Он отделяет JPEG forensic budget от обычной image обработки и добавляет bounded
-video sampling/support reporting; API/schema и assessment thresholds сохранены.
-Реальный корпус в этой ремедиации не пересчитывается; formal admission/freeze
-и M8-R3 не выполнены. Контракты — [CONTRACTS §7.5](docs/CONTRACTS.md#75-внутренние-forensic-contracts-macro-1).
-Текущий статус разработки, подробные основания закрытия предыдущих этапов
-и принятая политика Graphify `REBUILD_POLICY` —
-в [ROADMAP](docs/ROADMAP.md).
+
+Исследовательские свидетельства относятся прежде всего к обычным контролируемым
+модификациям медиа. Общая точность обнаружения AI-generated content, качество
+классификации real-vs-AI и калиброванные вероятности не установлены. Метаданные
+и технические аномалии не являются валидированным AI-детектором. Научный протокол
+и непройденные gates Macro 8 указаны в [ROADMAP](docs/ROADMAP.md#macro8-research-status).
 
 ## Поддерживаемая среда
 

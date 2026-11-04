@@ -128,7 +128,7 @@ AFTER_MVP
 Статус Stage 12: IN_PROGRESS
 Последний принятый инкремент: Stage 12 Macro 7 / M7-R2 — ENGINEERING ACCEPTED / MERGED (PR #80), merge SHA 04835a67992ec499c4151b6d733adb472ad2a45d; M7-R1 DESIGN ACCEPTED, C1 закрыл все пять исходных failures; Stage 13 AASIST-L и QG closure ранее приняты в PR #78
 Дипломные реализации и исследования: PR #70 analyzer expansion, PR #71 ensemble, PR #72 controlled demo evaluation, PR #73 independent benign validation, PR #74 targeted VRC research, PR #75 VRC redesign research, PR #76 VRC2 prototype/applicability — OWNER ACCEPTED / MERGED; baseline сверки: 7da9cd1b31d3e88a2cc3d93ae7de77700858e3b4
-Текущая работа: STAGE12-M8-R2H-JPEG-VIDEO-COVERAGE-REMEDIATION-01 — разрешённая engineering ремедиация; независимая OWNER приёмка patch ожидается
+Текущая работа: STAGE12-M8-R2N-REPOSITORY-CLEANUP-01 — редакционная проверка source/Markdown; независимый OWNER review итогового diff обязателен
 Каталог: 15 runtime анализаторов — 5 CORE, 9 исходных experimental, 1 AASIST-L experimental measurement-only; enabled: standard=4, diploma=14; AASIST-L optional / disabled by default / non-scoring
 Решение владельца от 2026-10-19 сохраняет паузу остальных функциональных направлений; отдельно разрешённый WebUI presentation scope UX01–UX13 принят и закрыт в Macro 7
 Macro 4: незавершённые исследования DEFERRED ради завершения ВКР; M4-R2 VRC-DENSE-1 Stage A COMPLETE / SYNTHETIC_ONLY / OWNER ACCEPTED / COMPLETE WITH ENGINEERING FAIL (2026-10-12)
@@ -137,7 +137,7 @@ Stage B: BLOCKED / NOT AUTHORIZED; production: UNCHANGED / NO VRC PROMOTION; д�
 Macro 5: NOT_STARTED / DEFERRED ради завершения ВКР
 Macro 6: DONE / OWNER ACCEPTED / MERGED (PR #79); F01/F03 и точная проекция F01 приняты; scoring и научные ограничения прежние
 Macro 7: DONE / OWNER ACCEPTED / CLOSED (PR #80); автоматическая приёмка PASS, ручная браузерная приёмка 6/6 PASS по сообщению OWNER; новая strict certification merge SHA не выполнялась
-Ближайшее действие: независимый OWNER engineering review M8-R2H; Macro 8 IN_PROGRESS, без formal admission/freeze/M8-R3; прежние VRC2_PROTOTYPE_APPLICABILITY_LIMITED и P5 FAIL сохранены
+Ближайшее действие: независимый OWNER review M8-R2N; Macro 8 IN_PROGRESS, без formal admission/freeze/M8-R3; M8-R2M DRAFT_NOT_APPROVED, научные G1/G2/G3 NOT_EVALUATED; прежние VRC2_PROTOTYPE_APPLICABILITY_LIMITED и P5 FAIL сохранены
 Статус Macro 0: DONE / merged
 Решение владельца PROJECT_LICENSE: CLOSED — Apache-2.0
 Состояние Macro 2: DONE / CLOSED; принятые результаты и основания закрытия приведены в §2.2
@@ -2883,7 +2883,7 @@ Stage B сохранены. Git mutations не выполнялись.
 | 5 | Analyzer Wave 2 / Experimental Promotion | NOT_STARTED / DEFERRED ради завершения ВКР | Исходный план после 2–4: обоснованный отбор второй волны, проверка экспериментальных методов и допуск в доверенный каталог |
 | 6 | Correlation, Completeness & Result Semantics Review | DONE / OWNER ACCEPTED / MERGED (PR #79) | M6-R1/R2 приняты без завершения отложенных 4/5; F01/F03 и точная проекция F01 приняты; focused и полный barrier PASS; дизайн оценки прежний |
 | 7 | WebUI Product Layer / Localization / Human-readable Results | DONE / OWNER ACCEPTED / CLOSED (PR #80) | M7-R1 DESIGN ACCEPTED, M7-R2 ENGINEERING ACCEPTED; UX01–UX13 реализованы; автоматическая приёмка PASS, ручная браузерная 6/6 PASS по сообщению OWNER; API/domain и assessment semantics сохранены; UX14/UX15 и media preview DEFERRED |
-| 8 | Real Corpus & Hands-on Product Acceptance | IN_PROGRESS / M8-R2H engineering review pending | Первый bounded M8-R2G — 15 inputs, 11 completed / 4 JPEG resource failures; owner errata исправила один hash literal. M8-R2H разрешает только JPEG/video engineering и synthetic verification; formal admission, freeze и M8-R3 не выполнены |
+| 8 | Real Corpus & Hands-on Product Acceptance | IN_PROGRESS / M8-R2N editorial review | Первый bounded M8-R2G — 15 inputs, 11 completed / 4 JPEG resource failures; owner errata исправила один hash literal. M8-R2G–M8-R2L — exploratory engineering evidence; M8-R2M DRAFT_NOT_APPROVED, научные G1/G2/G3 NOT_EVALUATED; formal admission, freeze и M8-R3 не выполнены; [текущая граница](#macro8-research-status) |
 | 9 | GitHub Release / Distribution | NOT_STARTED | После 0 и 8: проверенная поставка, лицензии/уведомления и отдельный шаг публикации владельцем |
 | 10 | Final Whole-Stage Audit & Certification | NOT_STARTED | После 0–9: независимый аудит, закрытие замечаний, quality barrier, сертификация установленного артефакта и решение о закрытии Stage 12 |
 
@@ -4783,6 +4783,9 @@ Macro 8 должен заранее закрепить разрешённый к
 
 ## Macro 8 — M8-R2H engineering remediation — OWNER REVIEW PENDING
 
+Ниже сохранена запись состояния от 2026-11-02; текущая работа и научная граница
+Macro 8 указаны в [следующем разделе](#macro8-research-status).
+
 2026-11-02 задание `STAGE12-M8-R2H-JPEG-VIDEO-COVERAGE-REMEDIATION-01`
 разрешило source/tests/docs изменения в ответ на M8-R2G. JPEG coefficient budget
 отделён от обычной image обработки; dense-video sampling и temporal support
@@ -4792,6 +4795,30 @@ Patch требует независимого OWNER review и не объявл�
 M8-R2G archive/lock/native results сохраняются; реальный корпус в R2H не запускается.
 Следующий controlled эксперимент возможен только отдельным заданием после review.
 Внешний пакет: `FakeDetector-Work/reviews/M8-R2H-jpeg-video-coverage/`.
+
+<a id="macro8-research-status"></a>
+## Macro 8 — научный статус и редакционная проверка M8-R2N
+
+Задание `STAGE12-M8-R2N-REPOSITORY-CLEANUP-01` от 2026-11-05 разрешает только
+редакционные изменения исходников и Markdown с независимым OWNER review полного
+diff. Изменения поведения, алгоритмов, конфигурации и новые прогоны корпуса
+не разрешены. Эта запись не объявляет приёмку предыдущих инкрементов.
+
+Цепочка M8-R2G–M8-R2L сохраняется как исследовательская история: первый exploratory
+run, JPEG/video ремедиация, controlled rerun, external harness fix, supplemental
+analyses и consolidated evidence. Эти свидетельства относятся прежде всего к
+обычным контролируемым модификациям; они не устанавливают общую точность
+обнаружения AI-generated media. Metadata analysis не является валидированным
+AI-классификатором; AI-specific classification research остаётся будущей работой.
+
+По заданной владельцем границе M8-R2M — **DRAFT_NOT_APPROVED**, научные
+**G1/G2/G3 — NOT_EVALUATED**. Калибровка вероятностей, завершённое real-vs-AI
+исследование, formal corpus freeze и прохождение этих gates не заявляются.
+Это gates протокола M8-R2M; исторические одноимённые gates других исследований
+сохраняют собственные результаты. Macro 8 и Stage 12 остаются `IN_PROGRESS`.
+Следующий шаг этой задачи — независимый OWNER review редакционного diff и пакета
+`FakeDetector-Work/reviews/M8-R2N-repository-cleanup/`; новые исследования и
+подготовка отчёта по преддипломной практике этим заданием не открываются.
 
 ## Критерии завершения Stage 12
 

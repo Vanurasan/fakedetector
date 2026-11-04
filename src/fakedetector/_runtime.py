@@ -31,7 +31,7 @@ from fakedetector.result_finalization import ResultFinalizationService
 
 @dataclass(frozen=True, slots=True)
 class _ProductionRuntime:
-    """Owned production services needed by current and future external adapters."""
+    """Owned services shared by the API and WebUI adapters."""
 
     application_service: AnalysisApplicationService
     analyzer_registry: AnalyzerRegistry
@@ -63,9 +63,7 @@ def _build_production_runtime(config: AppConfig) -> _ProductionRuntime:
         finding_service=FindingFormationService(),
         assessment_service=AnalysisAssessmentService(captured_config.risk_assessment),
     )
-    temporary_input_owner = LocalTemporaryInputOwner(
-        captured_config.temporary_storage.root_path
-    )
+    temporary_input_owner = LocalTemporaryInputOwner(captured_config.temporary_storage.root_path)
     scheduler = BoundedLocalScheduler(
         config=captured_config,
         clock=clock,

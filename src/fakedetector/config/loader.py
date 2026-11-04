@@ -24,17 +24,11 @@ class ConfigurationError(Exception):
 
 
 def _parse_env_value(raw: str) -> object:
-    """Parse an environment variable string into a typed value.
-
-    Uses YAML safe_load so that ``"8080"`` becomes an integer,
-    ``"true"``/``"false"`` become booleans, ``"[1,2,3]"`` becomes a list,
-    and bare strings remain strings.
-    """
+    """Parse a YAML scalar or collection; retain raw text on a YAML syntax error."""
     try:
         value = yaml.safe_load(raw)
     except yaml.YAMLError:
         return raw
-    # Nested structures allow list settings such as allowed extensions to be replaced.
     return value
 
 
@@ -43,17 +37,11 @@ def _apply_env_overrides(
     *,
     env: Mapping[str, str],
 ) -> dict[str, object]:
-    """Apply ``FAKEDETECTOR_*`` environment variables on top of *raw_data*.
+    """Overlay ``FAKEDETECTOR_*`` values on a deep copy of *raw_data*.
 
-    Rules
-    -----
-    * Only variables whose name starts with ``FAKEDETECTOR_`` are processed.
-    * The rest of the name is split on ``__`` (double underscore) to form
-      a dotted path into the configuration tree.
-    * The value is parsed through ``yaml.safe_load`` so that strings,
-      integers, booleans and list literals are converted correctly.
-    * If the resulting dotted path does not map to a valid configuration
-      field, Pydantic validation will later reject it (``extra="forbid"``).
+    Split suffixes on ``__`` and lowercase path components. Parse values as YAML;
+    AppConfig validation rejects unknown fields. Empty path components raise
+    ConfigurationError.
     """
     import copy
 
@@ -63,7 +51,7 @@ def _apply_env_overrides(
         if not key.startswith(_ENV_PREFIX):
             continue
 
-        suffix = key[len(_ENV_PREFIX):]
+        suffix = key[len(_ENV_PREFIX) :]
         if not suffix:
             raise ConfigurationError(
                 f"Environment variable {key} has an invalid configuration path"
@@ -83,9 +71,7 @@ def _apply_env_overrides(
             parse_error = True
 
         if parse_error:
-            raise ConfigurationError(
-                f"Environment variable {key} has an unparseable value"
-            )
+            raise ConfigurationError(f"Environment variable {key} has an unparseable value")
 
         cursor: dict[str, object] = result
         for part in parts[:-1]:
@@ -165,16 +151,12 @@ def load_config(
         validation_error = True
 
     if validation_error:
-        # Build a safe message that mentions *which* env var is problematic
-        # but never includes its value.
-        env_var_names = sorted(
-            k for k in env if k.startswith(_ENV_PREFIX)
-        )
+        # Report override variable names, never their values.
+        env_var_names = sorted(k for k in env if k.startswith(_ENV_PREFIX))
         if env_var_names:
             detail = (
                 "Configuration validation failed after applying "
-                "environment variable(s): "
-                + ", ".join(env_var_names)
+                "environment variable(s): " + ", ".join(env_var_names)
             )
         else:
             detail = "Configuration validation failed"
