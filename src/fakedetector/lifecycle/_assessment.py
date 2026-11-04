@@ -1080,7 +1080,16 @@ def _ensemble_response(
 ) -> tuple[float | None, str]:
     if result is None:
         return None, "not_planned"
-    if result.analyzer_version != "1.0.0":
+    coverage_version = (
+        result.analyzer_id
+        in {
+            "video_repeated_content_correspondence",
+            "video_visual_discontinuity",
+            "video_timing_anomaly",
+        }
+        and result.analyzer_version == "1.1.0"
+    )
+    if result.analyzer_version != "1.0.0" and not coverage_version:
         raise ValueError("unsupported ensemble analyzer version")
     if result.status is not AnalyzerStatus.COMPLETED:
         return None, result.status.value

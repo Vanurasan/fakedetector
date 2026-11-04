@@ -124,6 +124,8 @@ class ImageJpegDoubleQuantizationAnalyzer:
             return ApplicabilityResult(False, "source_format_not_jpeg")
         if original.jpeg is None:
             raise ValueError("required JPEG header absent")
+        if request.forensic is not None and request.forensic.jpeg_coefficients_unavailable:
+            return ApplicabilityResult(False, "jpeg_coefficients_coefficient_budget")
         sampling = tuple(
             (c.horizontal_sampling, c.vertical_sampling) for c in original.jpeg.components
         )

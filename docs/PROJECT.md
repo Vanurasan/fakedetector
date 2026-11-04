@@ -701,6 +701,9 @@ cleanup`; отдельная подсистема очистки предобр�
   влияющая на пиксели PNG transparency материализуется в alpha до удаления raw
   metadata, поэтому исходный `tRNS` в нормализованный PNG не переносится;
 - bounded safe metadata без raw EXIF/XMP/ICC blobs;
+- отдельный бюджет JPEG coefficient capability не блокирует безопасную обычную
+  обработку при явном состоянии недоступности; глобальные decode/resource
+  failures остаются отказом. Контракт и границы — CONTRACTS §7.5;
 - first-frame normalized representation для multi-frame image содержит первый
   animation frame; отдельный APNG default image, не входящий в animation
   sequence, не подменяет этот кадр. Factual frame count сохраняется, а отсутствие
@@ -1397,6 +1400,12 @@ critical-правил текущего Profile B пуст. Ни один `Findin
 Равенство порогу `0.5` допускает `partial`. `not_assessed` сохраняется для
 отклонения или сбоя до Stage 7 и не является результатом рабочей оценки принятой
 задачи.
+
+`coverage_ratio` характеризует выполнение анализаторов, а не долю просмотренного
+видео. Наблюдаемые temporal supports и gaps отражаются отдельно в
+`raw_metrics.temporal_coverage` по CONTRACTS §7.5; `complete` совместим с
+ограниченной временной поддержкой. Такие пробелы не являются доказательством
+подлинности и не заменяются нулевыми измерениями.
 
 Алгоритм полноты v1 входит в общий пакет правил `score_model_v1@0.1.0`;
 отдельное публичное поле `algorithm_version` не вводится. Точная конфигурация

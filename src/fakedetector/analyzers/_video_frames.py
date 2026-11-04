@@ -25,6 +25,7 @@ from fakedetector.analyzers._real_common import (
     _artifacts,
     _completed_real_result,
 )
+from fakedetector.analyzers._video_experimental import _sampled_temporal_coverage
 from fakedetector.domain import (
     AnalyzerResult,
     MediaType,
@@ -170,6 +171,9 @@ class VideoSampledFrameQualityAnalyzer:
                 "first_target_timestamp_seconds": _frame_time(frames[0]),
                 "last_target_timestamp_seconds": _frame_time(frames[-1]),
                 "sampling_interval_seconds": _sampling_interval(request.metadata),
+                "temporal_coverage": _sampled_temporal_coverage(
+                    request, [_frame_time(frame) for frame in frames]
+                ),
             },
             candidates=tuple(candidates),
         )

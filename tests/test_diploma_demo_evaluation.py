@@ -52,7 +52,7 @@ def test_frozen_membership_split_roles_and_policy():
     assert policy["assessment_sha256_lf"] == demo.ASSESSMENT_SHA256
     implementation = policy["assessment_implementation"]
     assert implementation["compatibility"] == (
-        "aasist-l-measurement-only@1.0.0+complete-low-wording@1.0.0"
+        "aasist-l-measurement-only@1.0.0+complete-low-wording@1.0.0+dense-video-coverage@1.1.0"
     )
     assert (
         implementation["historical_sha256_lf"]
@@ -72,6 +72,9 @@ def test_historical_and_exact_additive_assessment_have_distinct_identity():
     source = (demo.ROOT / "src/fakedetector/lifecycle/_assessment.py").read_text("utf-8")
     historical = source.replace(demo._AASIST_ID_GUARD, demo._HISTORICAL_ID_GUARD, 1)
     historical = historical.replace(demo._F01_LOW_TEXT, demo._HISTORICAL_LOW_TEXT, 1)
+    historical = historical.replace(
+        demo._VIDEO_COVERAGE_VERSION_GUARD, demo._HISTORICAL_VERSION_GUARD, 1
+    )
     identity = demo._assessment_implementation(historical)
     assert identity == {
         "compatibility": "historical-frozen",
@@ -80,28 +83,38 @@ def test_historical_and_exact_additive_assessment_have_distinct_identity():
         "scoring_projection_sha256_lf": demo.ASSESSMENT_SHA256,
     }
     assert (
-        demo._assessment_implementation(source)["compatibility"] == demo._AASIST_F01_COMPATIBILITY
+        demo._assessment_implementation(source)["compatibility"]
+        == f"{demo._AASIST_F01_COMPATIBILITY}+{demo._VIDEO_COVERAGE_COMPATIBILITY}"
     )
 
 
 @pytest.mark.parametrize("aasist", [False, True])
 @pytest.mark.parametrize("wording", [False, True])
-def test_exact_authorized_assessment_projections_preserve_historical_sha(aasist, wording):
+@pytest.mark.parametrize("coverage", [False, True])
+def test_exact_authorized_assessment_projections_preserve_historical_sha(aasist, wording, coverage):
     source = (demo.ROOT / "src/fakedetector/lifecycle/_assessment.py").read_text("utf-8")
     if not aasist:
         source = source.replace(demo._AASIST_ID_GUARD, demo._HISTORICAL_ID_GUARD, 1)
     if not wording:
         source = source.replace(demo._F01_LOW_TEXT, demo._HISTORICAL_LOW_TEXT, 1)
+    if not coverage:
+        source = source.replace(
+            demo._VIDEO_COVERAGE_VERSION_GUARD, demo._HISTORICAL_VERSION_GUARD, 1
+        )
     identity = demo._assessment_implementation(source)
-    assert (
-        identity["compatibility"]
-        == {
-            (False, False): "historical-frozen",
-            (True, False): "aasist-l-measurement-only@1.0.0",
-            (False, True): "complete-low-wording@1.0.0",
-            (True, True): "aasist-l-measurement-only@1.0.0+complete-low-wording@1.0.0",
-        }[aasist, wording]
-    )
+    expected = {
+        (False, False): "historical-frozen",
+        (True, False): "aasist-l-measurement-only@1.0.0",
+        (False, True): "complete-low-wording@1.0.0",
+        (True, True): "aasist-l-measurement-only@1.0.0+complete-low-wording@1.0.0",
+    }[aasist, wording]
+    if coverage:
+        expected = (
+            demo._VIDEO_COVERAGE_COMPATIBILITY
+            if expected == "historical-frozen"
+            else f"{expected}+{demo._VIDEO_COVERAGE_COMPATIBILITY}"
+        )
+    assert identity["compatibility"] == expected
     assert identity["current_sha256_lf"] == hashlib.sha256(source.encode()).hexdigest()
     assert (
         identity["historical_sha256_lf"]
@@ -181,6 +194,25 @@ def test_assessment_projection_is_unique_and_covers_the_entire_file(suffix):
     source = (demo.ROOT / "src/fakedetector/lifecycle/_assessment.py").read_text("utf-8")
     with pytest.raises(ValueError, match="Frozen ensemble implementation changed"):
         demo._assessment_implementation(source + suffix)
+
+
+@pytest.mark.parametrize("change", ["duplicate", "version", "member", "predicate"])
+def test_coverage_version_projection_rejects_every_nonexact_delta(change):
+    source = (demo.ROOT / "src/fakedetector/lifecycle/_assessment.py").read_text("utf-8")
+    guard = demo._VIDEO_COVERAGE_VERSION_GUARD
+    changed = {
+        "duplicate": source + guard,
+        "version": source.replace(guard, guard.replace('== "1.1.0"', '== "1.2.0"')),
+        "member": source.replace(
+            guard, guard.replace('"video_timing_anomaly"', '"audio_pcm_quality"')
+        ),
+        "predicate": source.replace(
+            guard, guard.replace("and not coverage_version", "or coverage_version")
+        ),
+    }[change]
+    assert changed != source
+    with pytest.raises(ValueError, match="Frozen ensemble implementation changed"):
+        demo._assessment_implementation(changed)
 
 
 def test_frozen_diploma_threshold_configuration_still_rejected(tmp_path, monkeypatch):
@@ -365,8 +397,22 @@ def test_minimal_file_level_smoke_and_report(tmp_path, monkeypatch, real_worker_
         assert str(tmp_path) not in json.dumps(row)
     timing = next(r for r in rows if r["sample_id"] == "video-02-timing")
     observed = next(a for a in timing["analyzers"] if a["analyzer_id"] == "video_timing_anomaly")
-    # Actual encoded MP4 -> intake -> dense PTS, not an injected analyzer structure.
-    assert observed["normalized_response"] == pytest.approx(5 / 7)
+    # v1's initial window measured the 0.875 -> 1.625 s PTS gap (response 5/7).
+    # The versioned minimax policy does not retain that pair: test the limitation,
+    # rather than moving the sampling windows to recover a preferred response.
+    assert observed["normalized_response"] == 0.0
+    native = demo._read_json(root / "results/video-02-timing.json")
+    coverage = next(
+        a["raw_metrics"]["temporal_coverage"]
+        for a in native["analyzers"]
+        if a["analyzer_id"] == "video_timing_anomaly"
+    )
+    assert coverage["sampling_policy"] == "minimax_uncovered_gap/1"
+    assert all(not {7000, 13000} <= set(w["observed_pts_ticks"]) for w in coverage["windows"])
+    assert any(
+        start <= 0.875 and end >= 1.625
+        for start, end in coverage["unobserved_pair_support_intervals_seconds"]
+    )
     for filename, count in (
         ("score-by-sample.csv", 6),
         ("family-responses.csv", 24),

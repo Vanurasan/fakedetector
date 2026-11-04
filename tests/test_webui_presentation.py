@@ -461,7 +461,15 @@ def test_translations_cover_enums_actions_and_exact_catalog() -> None:
     expected = {
         (d.analyzer_id, d.analyzer_version): d.maturity.value for d in _RUNTIME_ANALYZER_DEFINITIONS
     }
-    assert len(expected) == 15 and expected == ANALYZER_METADATA
+    historical = {
+        (name, "1.0.0"): "EXPERIMENTAL_WEAK"
+        for name in (
+            "video_repeated_content_correspondence",
+            "video_visual_discontinuity",
+            "video_timing_anomaly",
+        )
+    }
+    assert len(expected) == 15 and expected | historical == ANALYZER_METADATA
     for identity in expected:
         analyzer = _result(identity[0], version=identity[1])
         metadata = analyzer_metadata(analyzer)

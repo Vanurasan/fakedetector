@@ -76,6 +76,8 @@ def runtime_isolation() -> dict[str, Any]:
     additive = policy["assessment_implementation"]["compatibility"] in (
         demo._AASIST_COMPATIBILITY,
         demo._AASIST_F01_COMPATIBILITY,
+        f"{demo._AASIST_COMPATIBILITY}+{demo._VIDEO_COVERAGE_COMPATIBILITY}",
+        f"{demo._AASIST_F01_COMPATIBILITY}+{demo._VIDEO_COVERAGE_COMPATIBILITY}",
     )
     measurement_id = "audio_aasist_l_measurement"
     expected = core | experimental | ({measurement_id} if additive else set())

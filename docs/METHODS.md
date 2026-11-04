@@ -163,7 +163,7 @@ scientific/production disposition unchanged**. Это отдельный доп�
 Production/core promotion, изменение пяти CORE методов и переоткрытие Macro 2/3
 не разрешены. VRC остаётся G5 DEFER; P1 не меняется, Stage B не начинается.
 
-Все новые методы имеют версию `1.0.0`, фиксированный профиль без настроек,
+Исходные методы имеют версию `1.0.0`, фиксированный профиль без настроек,
 CPU-only выполнение на существующих NumPy/Pillow и внутренних ядрах. В Sprint 1
 они публикуют **измерения без Findings и без собственного score**. Порогов подозрения,
 confidence, accuracy/FPR, probability или critical override у анализаторов нет.
@@ -290,6 +290,19 @@ half-open grid и максимум не являются вероятность�
 [NR-RS-BR1-FIRSTPARTY](REFERENCES.md#nr-rs-br1-firstparty--собственные-исследовательские-профили).
 
 ### Video: отдельные runtime-профили и границы P1
+
+M8-R2H (2026-11-02) меняет sampling identity трёх dense-video методов на
+analyzer version `1.1.0`: `video_repeated_content_correspondence`,
+`video_visual_discontinuity`, `video_timing_anomaly`. Политика выбора окон —
+`minimax_uncovered_gap/1`, её процедура и контракт наблюдаемой temporal coverage
+принадлежат CONTRACTS §7.5. Формулы исходных `*-DIPLOMA-1` raw measurements,
+численные знаменатели, отсутствие Findings/собственного score и normalizers
+сохранены. На одинаковых RGB/PTS наблюдениях прежние измерения воспроизводятся;
+reference outputs `1.0.0` сохранены в `_V1_MEASUREMENT_REFERENCE` внутри
+`tests/test_video_experimental.py` и во внешнем engineering review package.
+При разных окнах aggregate maxima/minima не являются сопоставлением одинакового
+содержания. Исторический M8-R2G и frozen P1 не пересчитываются.
+Scientific disposition, G5 DEFER и отсутствие production promotion сохраняются.
 
 Все три метода требуют только `DENSE_VIDEO` + dependency `STREAM_TIMING`:
 существующие RGB24/PTS одного decode, до 3 окон×32 кадра, ≤640×360,
@@ -1069,9 +1082,13 @@ Production scope предложения — source mode `L` с одним ком
 Прежний измерительный протокол может описывать до четырёх компонентов;
 это не расширяет область применения предлагаемого decision rule.
 
-Non-JPEG — `not_applicable`. Unsupported coding/precision и превышение
-preflight limits обрабатываются действующим preprocessing; анализатор их не
-обходит. Progressive допустим только после завершённого clean decode всех
+Non-JPEG — `not_applicable`. После M8-R2H отдельно превышенный coefficient
+allocation ceiling даёт явное capability-unavailable состояние и DQ
+`not_applicable` без измерений; точный контракт — CONTRACTS §7.5.
+Полный DQ-HIST-1 и его версия `1.0.0` для поддержанных coefficients не меняются;
+частичные/приближённые гистограммы не вводятся. Unsupported coding/precision,
+глобальные preflight limits и некорректные данные обрабатываются preprocessing;
+анализатор их не обходит. Progressive допустим только после clean decode всех
 scans. Последовательность scans сама по себе не является recompression.
 Неизвестная EXIF orientation не мешает глобальной native-гистограмме;
 локализация в ориентированном изображении в этом профиле не выполняется.

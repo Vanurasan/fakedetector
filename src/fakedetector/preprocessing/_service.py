@@ -53,6 +53,7 @@ from fakedetector.preprocessing._media_tools import (
     _parse_jpeg,
     dense_geometry,
     select_audio_windows,
+    select_dense_regions,
     select_timing_regions,
     stft_batches,
 )
@@ -251,6 +252,7 @@ class ImagePreprocessor:
             "normalized": normalized_facts,
             "frame_scope": "first_frame",
         }
+        coefficient_unavailable: Literal["coefficient_budget"] | None = None
         if original is not None:
             original = OriginalImageFacts.model_validate(
                 {
@@ -274,27 +276,38 @@ class ImagePreprocessor:
                 original.jpeg is not None
                 and ForensicCapability.JPEG_COEFFICIENTS in requirements.forensic
             ):
-                planes = _prepare_jpeg_planes(
-                    request, original, artifacts, remaining_timeout_seconds
-                )
-                representations.append(
-                    ForensicRepresentation(
-                        provenance=RepresentationProvenance(
-                            producer="pyjpegio",
-                            producer_version="0.3.0",
-                            profile="jpeg_coefficients",
-                            profile_version="1",
-                        ),
-                        facts=JpegCoefficientsDescriptor(header=original.jpeg, planes=planes),
+                try:
+                    original.jpeg.preflight(request.validated_file.size_bytes)
+                except ValueError:
+                    coefficient_unavailable = "coefficient_budget"
+                else:
+                    planes = _prepare_jpeg_planes(
+                        request, original, artifacts, remaining_timeout_seconds
                     )
-                )
+                    representations.append(
+                        ForensicRepresentation(
+                            provenance=RepresentationProvenance(
+                                producer="pyjpegio",
+                                producer_version="0.3.0",
+                                profile="jpeg_coefficients",
+                                profile_version="1",
+                            ),
+                            facts=JpegCoefficientsDescriptor(header=original.jpeg, planes=planes),
+                        )
+                    )
             metadata["forensic"] = ForensicManifest(
                 source_sha256=request.validated_file.sha256,
                 media_type=self.media_type,
+                jpeg_coefficients_unavailable=coefficient_unavailable,
                 representations=tuple(representations),
             ).to_metadata()
         frame_count = parameters.frame_count or 1
-        image_warnings = (_MULTI_FRAME_WARNING,) if frame_count > 1 else ()
+        image_warnings: tuple[str, ...] = (_MULTI_FRAME_WARNING,) if frame_count > 1 else ()
+        if coefficient_unavailable is not None:
+            image_warnings += (
+                "JPEG coefficient capability is unavailable: coefficient_budget (4194304 slots); "
+                "ordinary image preprocessing succeeded, JPEG forensics was not performed.",
+            )
         return _prepared_media(request, self.media_type, artifacts, metadata, image_warnings)
 
 
@@ -574,6 +587,8 @@ class VideoPreprocessor:
             "timestamp_semantics": "deterministic_target",
             "audio_track_created": audio_created,
         }
+        if ForensicCapability.DENSE_VIDEO in requirements.forensic:
+            metadata["dense_sampling_policy"] = "minimax_uncovered_gap/1"
         if self._config.extract_metadata:
             metadata.update(
                 {
@@ -818,14 +833,14 @@ def _prepare_timing_forensic(
             if facts is None:
                 continue
             representations.append(ForensicRepresentation(provenance=provenance, facts=facts))
-            if records_demand or dense_demand:
+            if records_demand:
                 for region, interval in enumerate(select_timing_regions(facts)):
-                    if records_demand:
-                        plan.append((facts, interval, region, "packet"))
-                        if kind == "video":
-                            plan.append((facts, interval, region, "frame"))
-                    if dense_demand and kind == "video":
-                        plan.append((facts, interval, region, "dense"))
+                    plan.append((facts, interval, region, "packet"))
+                    if kind == "video":
+                        plan.append((facts, interval, region, "frame"))
+            if dense_demand and kind == "video":
+                for region, interval in enumerate(select_dense_regions(facts)):
+                    plan.append((facts, interval, region, "dense"))
         if not representations and not mapping_demand:
             raise PreprocessingError("decode", "timing_unsupported_streams")
         if dense_demand and not any(

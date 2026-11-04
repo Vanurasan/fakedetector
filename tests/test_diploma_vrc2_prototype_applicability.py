@@ -142,9 +142,8 @@ def test_runtime_isolation_rejects_scoring_measurement_or_prototype(monkeypatch,
 
 def test_historical_isolation_and_additive_isolation_have_distinct_provenance(monkeypatch):
     current = harness.runtime_isolation()
-    assert (
-        current["assessment_implementation"]["compatibility"]
-        == harness.demo._AASIST_F01_COMPATIBILITY
+    assert current["assessment_implementation"]["compatibility"] == (
+        f"{harness.demo._AASIST_F01_COMPATIBILITY}+{harness.demo._VIDEO_COVERAGE_COMPATIBILITY}"
     )
     assert len(current["runtime_ids"]) == 15 and len(current["core_ids"]) == 5
     policy = copy.deepcopy(harness.demo._policy())

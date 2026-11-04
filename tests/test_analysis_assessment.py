@@ -851,7 +851,10 @@ def test_ensemble_closed_policy_matches_catalog_maturity_and_four_families():
     for analyzer_id, (media, spec) in _ENSEMBLE_SPECS.items():
         definition = _resolve_runtime_analyzer_definition(analyzer_id)
         assert definition.supported_media_types == {media}
-        assert definition.analyzer_version == "1.0.0"
+        expected_version = (
+            "1.1.0" if analyzer_id.startswith("video_") and spec.normalizer else "1.0.0"
+        )
+        assert definition.analyzer_version == expected_version
         assert spec.weight == weights[definition.maturity]
 
 
@@ -873,6 +876,7 @@ def historical_assessment():
     source = (demo.ROOT / "src/fakedetector/lifecycle/_assessment.py").read_text("utf-8")
     frozen = source.replace(demo._AASIST_ID_GUARD, demo._HISTORICAL_ID_GUARD, 1)
     frozen = frozen.replace(demo._F01_LOW_TEXT, demo._HISTORICAL_LOW_TEXT, 1)
+    frozen = frozen.replace(demo._VIDEO_COVERAGE_VERSION_GUARD, demo._HISTORICAL_VERSION_GUARD, 1)
     # Only execute first-party source that reproduces the immutable historical hash.
     assert demo._digest(frozen.encode()) == (
         "0b022e995316fecde23b7afbbeb2f32bb836e7bc973fdd3d0ed86c6fc06a2a1b"

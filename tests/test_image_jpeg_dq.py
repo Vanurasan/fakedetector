@@ -579,12 +579,12 @@ def test_non_jpeg_uses_normal_not_applicable(tmp_path, format):
         assert result.score is result.score_name is None
 
 
-@pytest.mark.parametrize("failure", ["decode", "coefficient_limit", "artifact_budget"])
+@pytest.mark.parametrize("failure", ["decode", "artifact_budget"])
 def test_preprocessing_failure_keeps_framework_semantics(tmp_path, monkeypatch, failure):
     from fakedetector.core._bounded_process import ProcessResult
     from fakedetector.preprocessing._errors import PreprocessingError
 
-    size = (2049, 2048) if failure == "coefficient_limit" else (1024, 1024)
+    size = (1024, 1024)
     data = io.BytesIO()
     Image.new("L", size, 128).save(data, format="JPEG")
     if failure == "decode":
@@ -600,6 +600,40 @@ def test_preprocessing_failure_keeps_framework_semantics(tmp_path, monkeypatch, 
     ):
         pytest.fail("preprocessing failure must not reach the analyzer")
     assert caught.value.kind == ("decode" if failure == "decode" else "resource_limit")
+
+
+@pytest.mark.parametrize("mode,subsampling", [("L", 0), ("RGB", 0), ("RGB", 1), ("RGB", 2)])
+def test_large_jpeg_capability_unavailable_without_native_allocation(
+    tmp_path, monkeypatch, mode, subsampling
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail("coefficient over-budget must not allocate or spawn a JPEG child")
+
+    monkeypatch.setattr("fakedetector.preprocessing._service._decode_jpeg_coefficients", forbidden)
+    data = io.BytesIO()
+    with Image.new(mode, (3072, 2048), 128 if mode == "L" else (30, 80, 130)) as image:
+        image.save(data, format="JPEG", subsampling=subsampling)
+    with _prepared(tmp_path, data.getvalue()) as request:
+        assert request.forensic.jpeg_coefficients_unavailable == "coefficient_budget"
+        assert [a.artifact_type for a in request.artifacts] == ["normalized_image"]
+        response = json.loads(_execute_worker(_worker(request)))
+        assert response["kind"] == "result"
+        result = AnalyzerResult.model_validate(response["result"])
+        assert result.status is AnalyzerStatus.NOT_APPLICABLE
+        assert not result.applicable and result.raw_metrics == {}
+        assert result.score is None and not result.candidate_findings
+        assert "jpeg_coefficients_coefficient_budget" in result.summary
+
+
+def test_capability_unavailable_cannot_be_forged_for_supported_jpeg(tmp_path):
+    request = _synthetic(tmp_path)
+    manifest = request.forensic.model_dump()
+    manifest["jpeg_coefficients_unavailable"] = "coefficient_budget"
+    with pytest.raises(ValueError):
+        ForensicManifest.model_validate(manifest)
+    manifest["representations"] = manifest["representations"][:1]
+    with pytest.raises(ValueError, match="contradicts"):
+        ForensicManifest.model_validate(manifest)
 
 
 def test_large_admitted_jpeg_through_preprocessing(tmp_path):

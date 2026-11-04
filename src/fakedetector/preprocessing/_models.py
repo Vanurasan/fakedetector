@@ -755,6 +755,7 @@ class ForensicManifest(_BoundedValue):
 
     source_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     media_type: MediaType
+    jpeg_coefficients_unavailable: Literal["coefficient_budget"] | None = None
     representations: Annotated[
         tuple[ForensicRepresentation, ...],
         Field(min_length=1, max_length=_MAX_FORENSIC_REPRESENTATIONS),
@@ -806,6 +807,20 @@ class ForensicManifest(_BoundedValue):
         originals = tuple(f for f in facts if isinstance(f, OriginalImageFacts))
         if len(originals) > 1:
             raise ValueError("original image facts must have a single source identity")
+        if self.jpeg_coefficients_unavailable is not None:
+            if (
+                self.media_type is not MediaType.IMAGE
+                or len(originals) != 1
+                or originals[0].jpeg is None
+                or any(isinstance(f, JpegCoefficientsDescriptor) for f in facts)
+            ):
+                raise ValueError("unavailable JPEG coefficients require only original JPEG facts")
+            try:
+                originals[0].jpeg.preflight(1)
+            except ValueError:
+                pass  # Only the checked allocation budget may explain this state.
+            else:
+                raise ValueError("JPEG coefficient budget state contradicts the source header")
         if (
             sum(isinstance(f, AVTimelineDescriptor) for f in facts) > 1
             or len(audio) != sum(isinstance(f, AudioPrecisionFacts) for f in facts)

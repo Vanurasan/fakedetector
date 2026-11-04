@@ -53,6 +53,22 @@ ASSESSMENT_SHA256 = "0b022e995316fecde23b7afbbeb2f32bb836e7bc973fdd3d0ed86c6fc06
 _AASIST_COMPATIBILITY = "aasist-l-measurement-only@1.0.0"
 _F01_COMPATIBILITY = "complete-low-wording@1.0.0"
 _AASIST_F01_COMPATIBILITY = f"{_AASIST_COMPATIBILITY}+{_F01_COMPATIBILITY}"
+_VIDEO_COVERAGE_COMPATIBILITY = "dense-video-coverage@1.1.0"
+_HISTORICAL_VERSION_GUARD = """    if result.analyzer_version != "1.0.0":
+        raise ValueError("unsupported ensemble analyzer version")
+"""
+_VIDEO_COVERAGE_VERSION_GUARD = """    coverage_version = (
+        result.analyzer_id
+        in {
+            "video_repeated_content_correspondence",
+            "video_visual_discontinuity",
+            "video_timing_anomaly",
+        }
+        and result.analyzer_version == "1.1.0"
+    )
+    if result.analyzer_version != "1.0.0" and not coverage_version:
+        raise ValueError("unsupported ensemble analyzer version")
+"""
 _HISTORICAL_LOW_TEXT = (
     '        "Дополнительные действия не требуются; '
     'результат не является окончательной экспертизой.",\n'
@@ -157,9 +173,12 @@ def _environment() -> dict[str, Any]:
 
 
 def _assessment_implementation(source: str) -> dict[str, str]:
-    """Verify the full frozen SHA after only exact authorized ID/wording projections."""
+    """Verify the full frozen SHA after exact authorized ID/wording/version projections."""
     current = _digest(source.encode())
     projection = source
+    coverage_projected = source.count(_VIDEO_COVERAGE_VERSION_GUARD) == 1
+    if coverage_projected:
+        projection = projection.replace(_VIDEO_COVERAGE_VERSION_GUARD, _HISTORICAL_VERSION_GUARD, 1)
     wording_projected = source.count(_F01_LOW_TEXT) == 1
     if wording_projected:
         projection = projection.replace(_F01_LOW_TEXT, _HISTORICAL_LOW_TEXT, 1)
@@ -177,6 +196,12 @@ def _assessment_implementation(source: str) -> dict[str, str]:
             _F01_COMPATIBILITY
             if compatibility == "historical-frozen"
             else _AASIST_F01_COMPATIBILITY
+        )
+    if coverage_projected:
+        compatibility = (
+            _VIDEO_COVERAGE_COMPATIBILITY
+            if compatibility == "historical-frozen"
+            else f"{compatibility}+{_VIDEO_COVERAGE_COMPATIBILITY}"
         )
     return {
         "compatibility": compatibility,

@@ -22,6 +22,7 @@ from uuid import uuid4
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
+from PIL import Image
 
 from fakedetector._generated_artifact_budget import (
     _GeneratedArtifactBudget,
@@ -1060,10 +1061,13 @@ class _JpegParser:
                 for i in range(6, len(payload), 3)
             ),
         )
-        try:
-            self.header.preflight(len(self.data))
-        except ValueError:
-            raise PreprocessingError("resource_limit", "jpeg_preflight") from None
+        # SOF describes the source, not an allocation request. The coefficient
+        # budget is checked separately before any native decoder or output allocation.
+        if (
+            Image.MAX_IMAGE_PIXELS is not None
+            and self.header.width * self.header.height > Image.MAX_IMAGE_PIXELS
+        ):
+            raise PreprocessingError("resource_limit", "image_decode_pixels")
 
     def dqt(self, payload: bytes) -> None:
         if not payload or self.scans:
@@ -1909,6 +1913,52 @@ def select_timing_regions(facts: StreamTimingFacts) -> tuple[TimingInterval, ...
         else:
             result.append(TimingInterval(start=offset, stop=stop))
     return tuple(result)
+
+
+def select_dense_regions(facts: StreamTimingFacts) -> tuple[TimingInterval, ...]:
+    """Minimax uncovered-gap policy v1, at most three two-second windows.
+
+    Short timelines are partitioned without overlap. For longer timelines the
+    unrequested time is distributed over all four gaps, including both ends.
+    This bounds the worst requested gap without increasing frames or memory;
+    requested intervals still do not establish observed coverage.
+    """
+    base = facts.time_base
+    start = facts.start_tick
+    if start is None and facts.declared_start is not None:
+        start = (
+            facts.declared_start.numerator
+            * base.denominator
+            // (facts.declared_start.denominator * base.numerator)
+        )
+    start = start or 0
+    duration = facts.duration_ticks
+    if duration is None and facts.declared_duration is not None:
+        duration = (
+            facts.declared_duration.numerator
+            * base.denominator
+            // (facts.declared_duration.denominator * base.numerator)
+        )
+    size = max(1, _FORENSIC_POLICY.dense_window_seconds * base.denominator // base.numerator)
+    if duration is None or duration <= 0:
+        return (TimingInterval(start=start, stop=start + size),)
+    count = min(_FORENSIC_POLICY.dense_windows, (duration + size - 1) // size)
+    if duration <= count * size:
+        return tuple(
+            TimingInterval(
+                start=start + i * duration // count,
+                stop=start + (i + 1) * duration // count,
+            )
+            for i in range(count)
+        )
+    unused = duration - count * size
+    return tuple(
+        TimingInterval(
+            start=start + i * size + (i + 1) * unused // (count + 1),
+            stop=start + (i + 1) * size + (i + 1) * unused // (count + 1),
+        )
+        for i in range(count)
+    )
 
 
 def _timing_seek(ticks: int, base: TimeBase) -> str:

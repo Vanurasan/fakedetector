@@ -1578,11 +1578,22 @@ pixel artifact до открытия writer; запись потоковая ч�
 Существующий immutable numeric reader проверяет точную длину, source binding и
 opaque ID; pixels и raw stderr не попадают в metadata/worker JSON.
 
-Выбираются до трёх объединённых областей M1-E, без дублирования labels/probes.
-Объединённый requested interval сохраняется целиком; dense decode ограничивает
-его начальный участок двумя секундами и первыми 32 последовательными frames.
-Поэтому `[0, 3s)` остаётся одним запросом с честным частичным покрытием.
-Unknown duration даёт только начало. Start сохраняется в signed ticks.
+Dense demand использует отдельную детерминированную политику
+`minimax_uncovered_gap/1` (M8-R2H); generic M1-E regions не меняются.
+При известной положительной длительности `T` в ticks и размере окна `w`
+(две секунды, округлённые вниз, минимум tick) число окон
+`k=min(3,ceil(T/w))`. Если `T<=k*w`, границы равны `S+floor(i*T/k)`:
+короткая шкала разделяется без overlap и без потери хвоста объединённого запроса.
+Иначе `g=T-k*w`, начало окна i равно
+`S+i*w+floor((i+1)*g/(k+1))`. Ненаблюдаемый requested остаток распределён
+между всеми `k+1` пробелами, включая оба края. На длинном видео это уменьшает
+максимальный requested gap, но оставляет ненаблюдаемыми начало и конец.
+Политика не использует содержание, результаты или edit labels. Unknown/zero
+duration даёт только начальный запрос, без заявления известной длительности.
+Start сохраняется в signed ticks; при отсутствии declared start нулевой
+fallback является только координатой запроса, не измеренным source PTS.
+Каждый decode по-прежнему ограничен двумя секундами и 32 output frames;
+фактический span может быть короче запроса, особенно при высоком FPS.
 Seek округлён до микросекунды; `-copyts`, `-seek_timestamp 1`, `-noaccurate_seek`
 сохраняют исходную шкалу, preroll отбрасывается по ticks. Последовательные `trim`
 ограничивают время и число кадров до showinfo/rawvideo, `-frames:v 32`
@@ -1622,6 +1633,44 @@ Checksum reader держит один RGB frame, parser — ограниченн
 64 showinfo observations, Nx9 table до 32 строк. Native decoder RSS и keyframe
 preroll CPU не объявляются hard-limited Python accounting; общий deadline действует.
 Правила допуска совместной forensic работы определены ниже в разделе M1-G.
+
+**Temporal coverage в результатах M8-R2H.** Четыре video analyzers добавляют
+bounded объект `raw_metrics.temporal_coverage` без изменения схемы `AnalysisResult`.
+Он не переопределяет `AnalysisCompleteness.coverage_ratio`: завершение всех
+применимых анализаторов не означает покрытие всей временной шкалы.
+Dense analyzers сохраняют policy identity, declared stream duration/origin,
+requested windows, observed PTS (до 96 значений, `null` при неизвестном),
+time bases, frame counts, `frame_cap_reached`, producer stop reason,
+unique observed PTS count и число строго возрастающих соседних PTS-пар.
+PTS не является уникальной идентичностью native frame, поэтому
+`unique_native_frame_count=null` с явной причиной.
+
+`observed_pair_envelope_span_seconds` — длина объединения временных оболочек
+измеренных соседних output-frame пар, не свидетельство декодирования каждого
+native кадра/перехода между ними. Unknown и non-increasing PTS разрывают такую
+поддержку; разные окна не сшиваются. Дополнение этих оболочек относительно
+declared stream extent даёт `unobserved_pair_support_intervals_seconds` и
+`maximum_uncovered_pair_support_gap_seconds`. При неизвестной/противоречивой
+шкале оба поля `null`, причина сохраняется. Сводные секунды производны от
+исходных integer PTS/time base; их исходная точность остаётся аудируемой.
+`timeline_window_budget_limited` сообщает о превышении суммарного оконного span;
+`frame_cap_reached` означает достижение count, не доказанную причину остановки.
+`exhaustive_native_frame_coverage=false` не превращает bounding envelope в
+заявление full-file coverage. Неполное покрытие не создаёт Finding или score 0.
+
+Legacy `video_sampled_frame_quality` сохраняет до 120 target timestamps,
+фактическое число обработанных PNG и declared duration, но без измеренных
+source PTS оставляет observed span/gaps/max gap неопределёнными. Его прежний
+`compared_adjacent_pair_count` означает соседние sampled PNG, а не соседние
+native frames. Новая аннотация не меняет сравнение pixels или Findings.
+
+Для трёх dense-video IDs входной version guard ансамбля допускает ровно
+`1.0.0` и `1.1.0`; состав evidence families, формулы и коэффициенты прежние.
+Historical scoring verifier признаёт только точную обратную проекцию этого
+guard на прежний текст вместе с ранее разрешёнными AASIST/F01 проекциями:
+полный исторический SHA остаётся `0b022e995316fecde23b7afbbeb2f32bb836e7bc973fdd3d0ed86c6fc06a2a1b`.
+Неизвестная версия/ID, изменение predicate, дубликат guard или любая другая
+правка scoring source отклоняются. Это не разрешение tuning.
 
 Безопасные phases различают `dense_unsupported_stream`, geometry/time-base/timestamp,
 `dense_malformed_media`, `dense_decoder`, `dense_timeout`, stdout/stderr overflow,
@@ -1890,6 +1939,22 @@ DHT допускает штатную progressive-переустановку; SO
 Producer/profile версии original facts — `fakedetector/1`, `original_image/1`;
 коэффициентов — `pyjpegio/0.3.0`, `jpeg_coefficients/1`. SHA-256 перечитываемого
 controlled source проверяется в parent и повторно в child.
+
+**M8-R2H: недоступность отдельной JPEG capability.** SOF/marker parsing
+проверяет структуру и глобальный Pillow pixel ceiling независимо от бюджета
+коэффициентов. Потолок `2^22` MCU-padded slots сохраняется перед любым native
+coefficient decode и резервированием planes. Его превышение не запрещает
+обычную безопасную нормализацию. Внутренний `ForensicManifest` получает
+`jpeg_coefficients_unavailable="coefficient_budget"`; default `null` позволяет
+читать прежние manifests. Это состояние допустимо только для original JPEG,
+реально превышающего coefficient ceiling, и несовместимо с coefficient descriptor.
+Никакие coefficient artifacts не регистрируются. DQ возвращает существующий
+`not_applicable`, `applicable=false`, пустые raw metrics и причину
+`jpeg_coefficients_coefficient_budget`; preprocessing добавляет предупреждение
+об отсутствующей forensic проверке. Некорректная структура/entropy, глобальные
+decode/byte limits, native decoder failure и общий artifact budget по-прежнему
+дают контролируемый отказ. Они не перехватываются как capability omission.
+Новых top-level полей `AnalysisResult` или YAML нет.
 
 Private child работает с ASCII basename `source` в существующем controlled cwd,
 без aliases и изменения cwd родителя. На Windows запускается реальный CPython

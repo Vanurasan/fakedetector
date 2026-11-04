@@ -14,12 +14,13 @@ from pydantic import JsonValue
 
 from fakedetector.analyzers._experimental_common import _distribution, _measurement_result
 from fakedetector.analyzers._models import AnalyzerRequest, ApplicabilityResult
-from fakedetector.domain import AnalyzerResult, MediaType
+from fakedetector.domain import AnalyzerResult, MediaType, VideoTechnicalParameters
 from fakedetector.preprocessing._models import (
     DenseVideoWindowDescriptor,
     StreamTimingFacts,
     TimingRecordsDescriptor,
 )
+from fakedetector.preprocessing._requirements import _FORENSIC_POLICY
 
 _LIMITATION = (
     "Only retained dense frames and their same-decode PTS are observed. "
@@ -33,6 +34,156 @@ class _DenseInput:
     pixels: DenseVideoWindowDescriptor
     timing: TimingRecordsDescriptor
     stream: StreamTimingFacts
+
+
+def _dense_temporal_coverage(
+    request: AnalyzerRequest, windows: tuple[_DenseInput, ...]
+) -> dict[str, JsonValue]:
+    """Report PTS pair envelopes; never certify intervening native frames.
+
+    Missing/non-increasing PTS break pair support. Different windows are never
+    joined. The complement is relative to the declared stream extent, when known.
+    """
+    intervals: list[tuple[Fraction, Fraction]] = []
+    points: set[tuple[int, int]] = set()
+    rows: list[JsonValue] = []
+    frame_count = valid_pairs = missing = irregular = 0
+    streams = {w.stream.stream_index for w in windows}
+    for window in windows:
+        if window.timing.data is None:
+            raise ValueError("dense coverage requires bound timing records")
+        values = request.read_numeric(window.timing.data)
+        pts: list[int | None] = [int(row[0]) if int(row[4]) & 1 else None for row in values]
+        base = window.stream.time_base
+        frame_count += len(pts)
+        missing += pts.count(None)
+        for tick in pts:
+            if tick is not None:
+                points.add((window.stream.stream_index, tick))
+        for first_pts, next_pts in zip(pts, pts[1:], strict=False):
+            if first_pts is None or next_pts is None:
+                continue
+            if next_pts <= first_pts:
+                irregular += 1
+                continue
+            valid_pairs += 1
+            intervals.append((base.seconds(first_pts), base.seconds(next_pts)))
+        reported_pts: list[JsonValue] = list(pts)
+        rows.append(
+            {
+                "stream_index": window.stream.stream_index,
+                "region": window.timing.region,
+                "time_base": [base.numerator, base.denominator],
+                "requested_ticks": [window.timing.requested.start, window.timing.requested.stop],
+                "observed_pts_ticks": reported_pts,
+                "frame_count": len(pts),
+                "frame_cap_reached": len(pts) == _FORENSIC_POLICY.dense_frames,
+                "stop_reason": window.timing.stop_reason,
+            }
+        )
+    merged: list[tuple[Fraction, Fraction]] = []
+    for left, right in sorted(intervals):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(right, merged[-1][1]))
+        else:
+            merged.append((left, right))
+    stream = windows[0].stream if len(streams) == 1 else None
+    origin = duration = None
+    if stream is not None:
+        origin = (
+            stream.time_base.seconds(stream.start_tick)
+            if stream.start_tick is not None
+            else Fraction(stream.declared_start.numerator, stream.declared_start.denominator)
+            if stream.declared_start is not None
+            else None
+        )
+        duration = (
+            stream.time_base.seconds(stream.duration_ticks)
+            if stream.duration_ticks is not None
+            else Fraction(stream.declared_duration.numerator, stream.declared_duration.denominator)
+            if stream.declared_duration is not None
+            else None
+        )
+    gaps: list[JsonValue] | None = None
+    maximum_gap: float | None = None
+    reasons: list[JsonValue] = ["bounded_sampling_not_exhaustive_native_frame_coverage"]
+    if missing:
+        reasons.append("missing_pts_break_pair_support")
+    if irregular:
+        reasons.append("nonincreasing_pts_break_pair_support")
+    if (
+        origin is not None
+        and duration is not None
+        and duration > 0
+        and all(origin <= left <= right <= origin + duration for left, right in merged)
+    ):
+        gaps = []
+        cursor = origin
+        sizes: list[Fraction] = []
+        for left, right in [*merged, (origin + duration, origin + duration)]:
+            if left > cursor:
+                gaps.append([float(cursor - origin), float(left - origin)])
+                sizes.append(left - cursor)
+            cursor = max(cursor, right)
+        maximum_gap = float(max(sizes, default=Fraction(0)))
+    else:
+        reasons.append("declared_extent_unknown_or_inconsistent_with_observed_pts")
+    policy = request.metadata.get("dense_sampling_policy")
+    return {
+        "schema_version": "1",
+        "sampling_policy": policy if policy == "minimax_uncovered_gap/1" else "unspecified",
+        "coverage_basis": "adjacent output-frame PTS pair envelopes; not all native transitions",
+        "source_duration_seconds": float(duration) if duration is not None else None,
+        "duration_basis": "declared_stream_extent",
+        "source_origin_seconds": float(origin) if origin is not None else None,
+        "windows": rows,
+        "decoded_frame_observation_count": frame_count,
+        "unique_observed_pts_count": len(points),
+        "unique_native_frame_count": None,
+        "unique_native_frame_count_reason": "PTS is not a unique native frame identity",
+        "valid_increasing_pts_pair_count": valid_pairs,
+        "missing_pts_count": missing,
+        "nonincreasing_pts_pair_count": irregular,
+        "observed_pair_envelope_span_seconds": (
+            float(sum((b - a for a, b in merged), Fraction(0))) if len(streams) == 1 else None
+        ),
+        "unobserved_pair_support_intervals_seconds": gaps,
+        "maximum_uncovered_pair_support_gap_seconds": maximum_gap,
+        "timeline_window_budget_limited": (
+            duration > _FORENSIC_POLICY.dense_windows * _FORENSIC_POLICY.dense_window_seconds
+            if duration is not None
+            else None
+        ),
+        "exhaustive_native_frame_coverage": False,
+        "limitations": reasons,
+    }
+
+
+def _sampled_temporal_coverage(
+    request: AnalyzerRequest, targets: list[float]
+) -> dict[str, JsonValue]:
+    """Legacy PNG targets carry no measured source PTS; coverage stays unknown."""
+    parameters = request.file_facts.technical_parameters
+    target_values: list[JsonValue] = list(targets)
+    return {
+        "schema_version": "1",
+        "sampling_policy": "periodic_representative_targets/1",
+        "source_duration_seconds": (
+            parameters.duration_seconds
+            if isinstance(parameters, VideoTechnicalParameters)
+            else None
+        ),
+        "duration_basis": "declared_file_parameters",
+        "decoded_sample_count": len(targets),
+        "target_timestamps_seconds": target_values,
+        "actual_source_pts_available": False,
+        "observed_pair_envelope_span_seconds": None,
+        "unobserved_pair_support_intervals_seconds": None,
+        "maximum_uncovered_pair_support_gap_seconds": None,
+        "exhaustive_native_frame_coverage": False,
+        "comparison_scope": "adjacent sampled PNGs, not adjacent native frames",
+        "limitations": ["target timestamps do not establish observed source-frame coverage"],
+    }
 
 
 def _dense_inputs(request: AnalyzerRequest) -> tuple[_DenseInput, ...]:
@@ -171,7 +322,7 @@ def _distances(a: NDArray[np.int64], b: NDArray[np.int64]) -> tuple[int, int, in
 class VideoRepeatedContentCorrespondenceAnalyzer:
     analyzer_id: ClassVar[str] = "video_repeated_content_correspondence"
     analyzer_name: ClassVar[str] = "Video repeated-content correspondence (experimental weak)"
-    analyzer_version: ClassVar[str] = "1.0.0"
+    analyzer_version: ClassVar[str] = "1.1.0"
     group: ClassVar[str] = "video"
     supported_media_types: ClassVar[frozenset[MediaType]] = frozenset({MediaType.VIDEO})
 
@@ -181,7 +332,8 @@ class VideoRepeatedContentCorrespondenceAnalyzer:
     def analyze(self, request: AnalyzerRequest) -> AnalyzerResult:
         groups: list[_Group] = []
         coverage: list[JsonValue] = []
-        for window in _dense_inputs(request):
+        windows = _dense_inputs(request)
+        for window in windows:
             row = _window_coverage(window)
             if window.pixels.pixels.shape[1] < 9 or window.pixels.pixels.shape[2] < 16:
                 row["state"] = "unsupported_geometry"
@@ -235,6 +387,7 @@ class VideoRepeatedContentCorrespondenceAnalyzer:
             {
                 "state": "measured" if eligible else "insufficient_evidence",
                 "windows": coverage,
+                "temporal_coverage": _dense_temporal_coverage(request, windows),
                 "valid_groups": len(groups),
                 "eligible_pairs": eligible,
                 "excluded_pairs": len(groups) * (len(groups) - 1) // 2 - eligible,
@@ -253,7 +406,7 @@ class VideoRepeatedContentCorrespondenceAnalyzer:
 class VideoVisualDiscontinuityAnalyzer:
     analyzer_id: ClassVar[str] = "video_visual_discontinuity"
     analyzer_name: ClassVar[str] = "Video visual transitions (experimental weak)"
-    analyzer_version: ClassVar[str] = "1.0.0"
+    analyzer_version: ClassVar[str] = "1.1.0"
     group: ClassVar[str] = "video"
     supported_media_types: ClassVar[frozenset[MediaType]] = frozenset({MediaType.VIDEO})
 
@@ -263,7 +416,8 @@ class VideoVisualDiscontinuityAnalyzer:
     def analyze(self, request: AnalyzerRequest) -> AnalyzerResult:
         coverage: list[JsonValue] = []
         pairs = 0
-        for window in _dense_inputs(request):
+        windows = _dense_inputs(request)
+        for window in windows:
             row = _window_coverage(window)
             if window.pixels.pixels.shape[1] < 9 or window.pixels.pixels.shape[2] < 16:
                 row["state"] = "unsupported_geometry"
@@ -297,6 +451,7 @@ class VideoVisualDiscontinuityAnalyzer:
             {
                 "state": "measured" if pairs else "insufficient_evidence",
                 "windows": coverage,
+                "temporal_coverage": _dense_temporal_coverage(request, windows),
             },
             "Cuts, motion, flashes and lighting changes are not distinguished. " + _LIMITATION,
         )
@@ -305,7 +460,7 @@ class VideoVisualDiscontinuityAnalyzer:
 class VideoTimingAnomalyAnalyzer:
     analyzer_id: ClassVar[str] = "video_timing_anomaly"
     analyzer_name: ClassVar[str] = "Video measured timing irregularity (experimental weak)"
-    analyzer_version: ClassVar[str] = "1.0.0"
+    analyzer_version: ClassVar[str] = "1.1.0"
     group: ClassVar[str] = "video"
     supported_media_types: ClassVar[frozenset[MediaType]] = frozenset({MediaType.VIDEO})
 
@@ -315,7 +470,8 @@ class VideoTimingAnomalyAnalyzer:
     def analyze(self, request: AnalyzerRequest) -> AnalyzerResult:
         coverage: list[JsonValue] = []
         pair_count = 0
-        for window in _dense_inputs(request):
+        windows = _dense_inputs(request)
+        for window in windows:
             timing = _timing(request, window)
             gaps: list[int] = []
             ordinals: list[int] = []
@@ -357,8 +513,8 @@ class VideoTimingAnomalyAnalyzer:
             {
                 "state": "measured" if pair_count else "insufficient_evidence",
                 "windows": coverage,
+                "temporal_coverage": _dense_temporal_coverage(request, windows),
             },
             "Variable frame rate and decoder timing can explain irregular gaps; "
-            "semantic A/V sync is not measured. "
-            + _LIMITATION,
+            "semantic A/V sync is not measured. " + _LIMITATION,
         )

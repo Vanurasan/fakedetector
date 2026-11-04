@@ -40,9 +40,12 @@ coverage 91%, полный quality barrier, sdist provenance, wheel-from-sdist
 и isolated installed smoke — PASS. Ручная браузерная приёмка — 6/6 PASS
 по сообщению OWNER. API и семантика assessment сохранены.
 Новая strict certification для этого SHA не выполнялась.
-Stage 12 остаётся IN_PROGRESS, Macros 4–5 — DEFERRED, Macros 8–10 — NOT_STARTED.
-Следующий поток — Macro 8: Real Corpus & Hands-on Product Acceptance;
-приёмка реального корпуса ещё не выполнена.
+Stage 12 остаётся IN_PROGRESS, Macros 4–5 — DEFERRED, Macros 9–10 — NOT_STARTED.
+Macro 8 — IN_PROGRESS: M8-R2H engineering patch ожидает независимого OWNER review.
+Он отделяет JPEG forensic budget от обычной image обработки и добавляет bounded
+video sampling/support reporting; API/schema и assessment thresholds сохранены.
+Реальный корпус в этой ремедиации не пересчитывается; formal admission/freeze
+и M8-R3 не выполнены. Контракты — [CONTRACTS §7.5](docs/CONTRACTS.md#75-внутренние-forensic-contracts-macro-1).
 Текущий статус разработки, подробные основания закрытия предыдущих этапов
 и принятая политика Graphify `REBUILD_POLICY` —
 в [ROADMAP](docs/ROADMAP.md).

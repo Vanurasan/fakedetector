@@ -341,6 +341,19 @@ YYYY-MM-DD
 
 ## [Unreleased]
 
+### 2026-11-02
+
+- **[Fixed / M8-R2H] Подготовлена инженерная ремедиация JPEG capability budget.**
+  Предел native coefficients не повышается; превышение этого отдельного бюджета
+  больше не останавливает безопасную обычную image обработку. Недоступность DQ
+  явная, без вымышленных измерений; глобальные safety failures сохраняются.
+- **[Changed / M8-R2H] Dense-video версии 1.1.0 используют versioned bounded
+  sampling и сообщают фактическую temporal поддержку.** Максимум кадров/памяти
+  прежний; native schema и scoring formulas/weights/thresholds не меняются.
+  Старые результаты читаются, новые annotations используют raw_metrics.
+  Это patch для независимого OWNER review, не OWNER acceptance или научная
+  валидация. M8-R2G не пересчитывается; следующий real-corpus run не выполняется.
+
 ### 2026-10-24
 
 - **[STATUS] Закрыт Stage 12 Macro 7 по решению OWNER в M7-R3:**

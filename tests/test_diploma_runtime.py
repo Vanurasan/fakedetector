@@ -214,6 +214,42 @@ def test_diploma_real_preprocessing_workers_api_webui_persistence_cleanup(
     assert real_worker_processes and real_subprocesses
 
 
+@pytest.mark.parametrize("mode,subsampling", [("L", 0), ("RGB", 0), ("RGB", 1), ("RGB", 2)])
+def test_jpeg_forensic_cap_preserves_ordinary_analysis_api_persistence_and_cleanup(
+    tmp_path, mode, subsampling
+):
+    config = _config(tmp_path)
+    config.analyzers.image.enabled = [
+        "image_metadata_consistency",
+        "image_copy_move_correspondence",
+        "image_jpeg_double_quantization",
+    ]
+    payload = io.BytesIO()
+    with Image.new(mode, (3072, 2048), 128 if mode == "L" else (30, 80, 130)) as image:
+        image.save(payload, format="JPEG", subsampling=subsampling)
+    data = payload.getvalue()
+    with TestClient(create_app(config)) as client:
+        response = _post_api(client, "synthetic-large.jpg", "image/jpeg", data)
+        assert response.status_code == 202
+        analysis_id = response.json()["analysis_id"]
+        result = _wait_for_result(client, analysis_id, timeout_seconds=45)
+        assert result["status"] == "completed", result
+        assert result["file"]["sha256"] == hashlib.sha256(data).hexdigest()
+        assert [a["status"] for a in result["analyzers"]] == [
+            "completed",
+            "completed",
+            "not_applicable",
+        ]
+        dq = result["analyzers"][-1]
+        assert dq["raw_metrics"] == {} and not dq["applicable"]
+        assert "coefficient_budget" in dq["summary"]
+        assert result["risk_assessment"]["probability"] is None
+        assert result["cleanup"]["status"] == "completed"
+        assert not (Path(config.temporary_storage.root_path) / analysis_id).exists()
+        persisted = Path(config.result.directory) / (analysis_id + ".json")
+        assert json.loads(persisted.read_bytes()) == result
+
+
 def test_ensemble_normalizers_consume_real_experimental_synthetic_measurements(tmp_path):
     specs = {s.analyzer_id: s for f in _ENSEMBLE_FAMILIES for s in f.members if s.normalizer}
     capacities = {MediaType.IMAGE: 3.4375, MediaType.AUDIO: 2.8125, MediaType.VIDEO: 2.05}

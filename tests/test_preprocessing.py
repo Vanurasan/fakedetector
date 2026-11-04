@@ -1758,9 +1758,14 @@ def test_jpeg_native_coefficient_policy_boundary(tmp_path, monkeypatch, width, a
         )
         case = _forensic_case(tmp_path, data)
         try:
-            with pytest.raises(PreprocessingError) as error:
-                ImagePreprocessor(ImagePreprocessingConfig()).prepare(case.request, _JPEG_DEMAND)
-            assert error.value.phase == "jpeg_preflight"
+            with pytest.raises(ValueError):
+                _parse_jpeg(data).header.preflight(len(data))
+            prepared = ImagePreprocessor(ImagePreprocessingConfig()).prepare(
+                case.request, _JPEG_DEMAND
+            )
+            assert prepared.forensic.jpeg_coefficients_unavailable == "coefficient_budget"
+            assert [a.artifact_type for a in prepared.artifacts] == ["normalized_image"]
+            assert "coefficient_budget" in " ".join(prepared.warnings)
             assert not invoked
         finally:
             case.cleanup()
