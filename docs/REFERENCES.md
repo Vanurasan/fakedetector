@@ -1387,11 +1387,12 @@ environment с `pypdf[crypto]` только во внешнем `tmp/M2-CR1-thum
 
 - Назначение: доступ к image metadata и sampled frames как implementation
   building block.
-- Текущая dependency: `pillow>=12.3.0`; текущая разрешённая lock-версия —
-  `12.3.0`.
+- Минимальная версия Pillow — `13.0.0`. В `uv.lock` зафиксирована версия
+  `13.0.0` с исправлениями обработки APNG и EXIF для CVE-2026-112399,
+  CVE-2026-128066 и CVE-2026-96643.
 - Repository: <https://github.com/python-pillow/Pillow>.
 - Документация: <https://pillow.readthedocs.io/>.
-- License: MIT-CMU; <https://github.com/python-pillow/Pillow/blob/12.3.0/LICENSE>.
+- Лицензия — [MIT-CMU](https://github.com/python-pillow/Pillow/blob/13.0.0/LICENSE).
 
 ### OpenCV
 

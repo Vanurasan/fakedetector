@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from fakedetector._http_upload import multipart_body_limit_bytes
 from fakedetector.app import create_app
@@ -422,6 +423,49 @@ def test_stage3_mime_signature_mismatch_is_persisted_rejected_with_cleanup(
     assert terminal["risk_assessment"] is None
     assert terminal["cleanup"]["status"] == "completed"
     assert not (Path(config.temporary_storage.root_path) / analysis_id).exists()
+
+
+def test_apng_exceeding_pillow_pixel_limit_is_rejected_and_cleaned(
+    tmp_path: Path,
+    media_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _profile_b_config(tmp_path)
+    payload = media_files["animated.png"].read_bytes()
+    with Image.open(BytesIO(payload)) as image:
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", image.width * image.height - 1)
+
+    with TestClient(create_app(config)) as client:
+        response = _post_api(client, "animated.png", "image/png", payload)
+        assert response.status_code == 422
+        rejection = response.json()
+        assert rejection["error"]["code"] == "unsafe_or_unreadable_file"
+        result = _wait_for_result(client, rejection["analysis_id"])
+        assert result["status"] == "rejected"
+        assert result["analyzers"] == []
+        assert result["cleanup"]["original_file_deleted"] is True
+        assert not (Path(config.temporary_storage.root_path) / rejection["analysis_id"]).exists()
+
+
+def test_png_exif_parse_failure_finishes_safely_and_removes_workspace(tmp_path: Path) -> None:
+    config = _profile_b_config(tmp_path)
+    payload = BytesIO()
+    with Image.new("RGB", (6, 4)) as image:
+        image.save(payload, format="PNG", exif=b"testIFD!")
+
+    with TestClient(create_app(config)) as client:
+        response = _post_api(client, "metadata.png", "image/png", payload.getvalue())
+        assert response.status_code == 202
+        analysis_id = response.json()["analysis_id"]
+        result = _wait_for_result(client, analysis_id)
+        assert result["status"] == "failed"
+        assert result["stage"] == "finished"
+        assert result["errors"][0]["code"] == "internal_error"
+        assert result["errors"][0]["safe_details"] == {"phase": "preprocessing"}
+        assert "testIFD!" not in json.dumps(result)
+        assert result["cleanup"]["status"] == "completed"
+        assert result["cleanup"]["original_file_deleted"] is True
+        assert not (Path(config.temporary_storage.root_path) / analysis_id).exists()
 
 
 def test_media_tool_infrastructure_failure_is_safe_persisted_failed(
