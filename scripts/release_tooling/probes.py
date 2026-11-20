@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urlsplit, urlunsplit
 
 from . import common, transport
 
@@ -224,6 +225,31 @@ def _submit_api_analysis(
     return result, evidence, persistence
 
 
+def _webui_redirect(
+    base_url: str, location: str, *, expected_id: str | None = None
+) -> tuple[str, str]:
+    """Validate the redirect before following it with Basic credentials."""
+    phase = "webui_upload" if expected_id is None else "webui_result"
+    route = r"/analyses/([0-9a-f]{32})"
+    if expected_id is not None:
+        route += "/result"
+    try:
+        parts = urlsplit(location)
+    except ValueError:
+        raise common.ReleaseVerificationError(phase, "Invalid WebUI redirect URL.") from None
+    match = re.fullmatch(route, parts.path)
+    relative_url = urlunsplit(("", "", parts.path, parts.query, ""))
+    url = base_url + relative_url
+    if match is None or location not in (relative_url, url):
+        raise common.ReleaseVerificationError(phase, "Invalid WebUI analysis redirect.")
+    analysis_id = match[1]
+    if expected_id is not None and analysis_id != expected_id:
+        raise common.ReleaseVerificationError(
+            phase, "WebUI result redirect identifies another analysis.", analysis_id=expected_id
+        )
+    return url, analysis_id
+
+
 def _exercise_webui(
     *,
     base_url: str,
@@ -274,8 +300,7 @@ def _exercise_webui(
     status_location = upload_headers.get("location")
     if not status_location:
         raise common.ReleaseVerificationError("webui_upload", "WebUI upload lacks status redirect.")
-    analysis_id = status_location.rstrip("/").rsplit("/", maxsplit=1)[-1]
-    status_url = urljoin(base_url, status_location)
+    status_url, analysis_id = _webui_redirect(base_url, status_location)
     deadline = time.monotonic() + common._PHASE_TIMEOUTS["analysis"]
     result_location: str | None = None
     while time.monotonic() < deadline:
@@ -304,14 +329,16 @@ def _exercise_webui(
         raise common.ReleaseVerificationError(
             "webui_upload", "WebUI analysis exceeded its deadline.", analysis_id=analysis_id
         )
+    result_url, _ = _webui_redirect(base_url, result_location, expected_id=analysis_id)
     _result_headers, result_page = transport._require_http(
         "GET",
-        urljoin(base_url, result_location),
+        result_url,
         expected_status=200,
         phase="webui_result",
         headers={"Authorization": basic_header},
     )
-    if analysis_id.encode() not in result_page or "Результат анализа".encode() not in result_page:
+    id_field = f"<dd><code>{analysis_id}</code></dd>".encode()
+    if id_field not in result_page or "<h1>Результат анализа</h1>".encode() not in result_page:
         raise common.ReleaseVerificationError(
             "webui_result", "WebUI result page is invalid.", analysis_id=analysis_id
         )

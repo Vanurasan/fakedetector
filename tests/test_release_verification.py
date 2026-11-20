@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import sys
+from functools import partial
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
@@ -355,6 +357,144 @@ def test_result_validation_uses_explicit_expected_application_version(
             suffix=".wav",
             expected_application_version="9.9.9",
         )
+
+
+_BASE_URL = "http://127.0.0.1:39421"
+_ANALYSIS_ID = "0123456789abcdef" * 2
+_STATUS_PATH = f"/analyses/{_ANALYSIS_ID}"
+_RESULT_PATH = f"{_STATUS_PATH}/result"
+_RESULT_HEADING = "<h1>Результат анализа</h1>"
+_ID_FIELD = f"<dd><code>{_ANALYSIS_ID}</code></dd>"
+
+
+@pytest.fixture
+def webui_probe(probes: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> partial:
+    image = tmp_path / "upload.png"
+    image.write_bytes(b"mock upload")
+    monkeypatch.setattr(probes, "_validate_result", Mock())
+    monkeypatch.setattr(probes, "_verify_persistence_and_cleanup", Mock())
+    return partial(
+        probes._exercise_webui,
+        base_url=_BASE_URL,
+        image_path=image,
+        basic_header="Basic test",
+        bearer_header="Bearer test",
+        config_raw={},
+        expected_application_version="0.1.0",
+    )
+
+
+@pytest.fixture
+def webui_http(probes: ModuleType, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    exchange = Mock()
+    monkeypatch.setattr(probes.transport, "_http_exchange", exchange)
+    return exchange
+
+
+def _webui_responses(
+    status_location: str = _STATUS_PATH,
+    result_location: str = _RESULT_PATH,
+    page: str = _RESULT_HEADING + _ID_FIELD,
+    page_status: int = 200,
+) -> list[tuple[int, dict[str, str], bytes]]:
+    return [
+        (401, {"www-authenticate": "Basic"}, b""),
+        (200, {}, b"FakeDetector"),
+        (200, {"content-type": "text/css"}, b"body {}"),
+        (303, {"location": status_location}, b""),
+        (303, {"location": result_location}, b""),
+        (page_status, {}, page.encode()),
+        (200, {}, b"{}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("origin", "query"),
+    [
+        ("", ""),
+        ("", "?lang=ru"),
+        (_BASE_URL, "?lang=ru&refresh=off"),
+    ],
+    ids=["plain", "language-query", "absolute-refresh-off"],
+)
+def test_webui_probe_follows_redirects_with_canonical_id(
+    probes: ModuleType, webui_probe: partial, webui_http: Mock, origin: str, query: str
+) -> None:
+    status = _STATUS_PATH + query
+    result = _RESULT_PATH + query
+    webui_http.side_effect = _webui_responses(origin + status, origin + result)
+
+    _, _, _, evidence = webui_probe()
+
+    assert evidence["analysis_id"] == _ANALYSIS_ID
+    assert [call.args[:2] for call in webui_http.call_args_list[4:]] == [
+        ("GET", _BASE_URL + status),
+        ("GET", _BASE_URL + result),
+        ("GET", f"{_BASE_URL}/api/v1/analyses/{_ANALYSIS_ID}/result"),
+    ]
+    probes._validate_result.assert_called_once_with(
+        result={}, analysis_id=_ANALYSIS_ID, suffix=".png", expected_application_version="0.1.0"
+    )
+    probes._verify_persistence_and_cleanup.assert_called_once_with(
+        result={}, analysis_id=_ANALYSIS_ID, config_raw={}
+    )
+
+
+@pytest.mark.parametrize(
+    ("phase", "location"),
+    [
+        ("webui_upload", "/analyses/not-an-id"),
+        ("webui_upload", "/analyses/" + _ANALYSIS_ID.upper()),
+        ("webui_upload", f"/elsewhere/{_ANALYSIS_ID}"),
+        ("webui_upload", _RESULT_PATH),
+        ("webui_upload", _STATUS_PATH + "#fragment"),
+        ("webui_upload", "http://elsewhere.invalid" + _STATUS_PATH),
+        ("webui_result", _STATUS_PATH),
+        ("webui_result", _RESULT_PATH.replace(_ANALYSIS_ID, "b" * 32)),
+        ("webui_result", "//elsewhere.invalid" + _RESULT_PATH),
+    ],
+)
+def test_webui_probe_rejects_invalid_redirect_before_following(
+    common: ModuleType, webui_probe: partial, webui_http: Mock, phase: str, location: str
+) -> None:
+    if phase == "webui_upload":
+        webui_http.side_effect = _webui_responses(status_location=location)
+        expected_requests = 4
+    else:
+        webui_http.side_effect = _webui_responses(result_location=location)
+        expected_requests = 5
+
+    with pytest.raises(common.ReleaseVerificationError) as caught:
+        webui_probe()
+
+    assert caught.value.phase == phase
+    assert webui_http.call_count == expected_requests
+
+
+@pytest.mark.parametrize(
+    ("page", "page_status"),
+    [
+        (
+            _RESULT_HEADING
+            + f'<a href="{_RESULT_PATH}?lang=en">English</a>'
+            + f"<dd><code>{'b' * 32}</code></dd>",
+            200,
+        ),
+        ("<title>Результат анализа</title><h1>Ошибка</h1>" + _ID_FIELD, 200),
+        (_RESULT_HEADING + _ID_FIELD, 404),
+    ],
+    ids=["different-displayed-id", "error-page", "http-error"],
+)
+def test_webui_probe_rejects_invalid_result_page(
+    common: ModuleType, webui_probe: partial, webui_http: Mock, page: str, page_status: int
+) -> None:
+    webui_http.side_effect = _webui_responses(page=page, page_status=page_status)
+
+    with pytest.raises(common.ReleaseVerificationError) as caught:
+        webui_probe()
+
+    assert caught.value.phase == "webui_result"
+    assert webui_http.call_args.args[1] == _BASE_URL + _RESULT_PATH
 
 
 def test_initial_report_is_stable_and_non_certifying(reporting: ModuleType) -> None:
