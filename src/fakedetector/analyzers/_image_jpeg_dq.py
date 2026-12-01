@@ -15,8 +15,8 @@ from fakedetector.analyzers._models import AnalyzerRequest, ApplicabilityResult
 from fakedetector.analyzers._real_common import _completed_real_result
 from fakedetector.domain import AnalyzerResult, FileLocalization, MediaType
 from fakedetector.preprocessing._models import JpegCoefficientsDescriptor, OriginalImageFacts
+from fakedetector.preprocessing._requirements import _JPEG_DQ_MODES as _MODES
 
-_MODES = tuple((u, v) for u in range(4) for v in range(4) if 1 <= u + v <= 3)
 _THRESHOLD = 0.6005747126436781
 _LIMITATION = (
     "Sensitivity is limited to the supported aligned JPEG recompression-history scenario; "
@@ -52,8 +52,8 @@ class _Histogram:
 
 
 def _histogram(values: NDArray[np.generic]) -> _Histogram:
-    if values.dtype != np.dtype("<i4"):
-        raise ValueError("expected native int32 coefficients")
+    if values.dtype not in (np.dtype("<i2"), np.dtype("<i4")):
+        raise ValueError("expected int16 or int32 coefficients")
     n = values.size
     if not n:
         return _Histogram(n=0)
@@ -124,8 +124,18 @@ class ImageJpegDoubleQuantizationAnalyzer:
             return ApplicabilityResult(False, "source_format_not_jpeg")
         if original.jpeg is None:
             raise ValueError("required JPEG header absent")
-        if request.forensic is not None and request.forensic.jpeg_coefficients_unavailable:
-            return ApplicabilityResult(False, "jpeg_coefficients_coefficient_budget")
+        manifest = request.forensic
+        if (
+            manifest is not None
+            and manifest.jpeg_coefficients_unavailable
+            and not any(r.facts.kind == "jpeg_dq_modes" for r in manifest.representations)
+        ):
+            reason = (
+                "jpeg_coefficients_artifact_budget"
+                if manifest.jpeg_coefficients_unavailable == "dq_artifact_budget"
+                else "jpeg_coefficients_coefficient_budget"
+            )
+            return ApplicabilityResult(False, reason)
         sampling = tuple(
             (c.horizontal_sampling, c.vertical_sampling) for c in original.jpeg.components
         )
@@ -152,14 +162,14 @@ class ImageJpegDoubleQuantizationAnalyzer:
             raise ValueError("required coefficient representation absent or duplicate")
         representation = representations[0]
         provenance = representation.provenance
+        descriptor = cast(JpegCoefficientsDescriptor, representation.facts)
         if (
             provenance.producer,
             provenance.producer_version,
             provenance.profile,
             provenance.profile_version,
-        ) != ("pyjpegio", "0.3.0", "jpeg_coefficients", "1"):
+        ) != ("pyjpegio", "0.3.0", descriptor.kind, "1"):
             raise ValueError("unexpected JPEG coefficient provenance")
-        descriptor = cast(JpegCoefficientsDescriptor, representation.facts)
         if original.jpeg != descriptor.header or descriptor.decode_quality != "clean":
             raise ValueError("inconsistent JPEG identity")
         header = descriptor.header
@@ -177,8 +187,13 @@ class ImageJpegDoubleQuantizationAnalyzer:
             width = header.width * component.horizontal_sampling // (8 * max_h)
             height = header.height * component.vertical_sampling // (8 * max_v)
             excluded = plane.shape[0] * plane.shape[1] - width * height
-            for u, v in _MODES:
-                h = _histogram(coefficients[:height, :width, u, v])
+            cropped = coefficients[:height, :width]
+            for mode_index, (u, v) in enumerate(_MODES):
+                h = _histogram(
+                    cropped[:, :, mode_index]
+                    if descriptor.kind == "jpeg_dq_modes"
+                    else cropped[:, :, u, v]
+                )
                 diagnostic: dict[str, JsonValue] = {
                     "component": component.component_id,
                     "u": u,
@@ -193,7 +208,7 @@ class ImageJpegDoubleQuantizationAnalyzer:
                         assert h.empty_fraction is not None
                         values.append(h.empty_fraction)
                 modes.append(diagnostic)
-            del coefficients
+            del cropped, coefficients
         measurement = median(values) if len(values) >= 5 else None
         decision = (
             "insufficient_evidence"

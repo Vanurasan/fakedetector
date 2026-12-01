@@ -77,6 +77,8 @@ from fakedetector.preprocessing._models import (
 )
 from fakedetector.preprocessing._requirements import (
     _FORENSIC_POLICY,
+    _JPEG_DQ_MODES,
+    _JPEG_DQ_NATIVE_LIMIT,
     _MAX_FORENSIC_METADATA_BYTES,
     _MAX_FORENSIC_REPRESENTATIONS,
     ForensicCapability,
@@ -252,7 +254,10 @@ class ImagePreprocessor:
             "normalized": normalized_facts,
             "frame_scope": "first_frame",
         }
-        coefficient_unavailable: Literal["coefficient_budget"] | None = None
+        coefficient_unavailable: (
+            Literal["coefficient_budget", "dq_mode_budget", "dq_artifact_budget"] | None
+        ) = None
+        artifact_warning: str | None = None
         if original is not None:
             original = OriginalImageFacts.model_validate(
                 {
@@ -272,29 +277,53 @@ class ImagePreprocessor:
                     facts=original,
                 )
             ]
-            if (
-                original.jpeg is not None
-                and ForensicCapability.JPEG_COEFFICIENTS in requirements.forensic
+            # Full planes satisfy both demands. If they exceed their ceiling the
+            # bounded projection can still serve DQ in a mixed plan.
+            for capability in (
+                ForensicCapability.JPEG_COEFFICIENTS,
+                ForensicCapability.JPEG_DQ_MODES,
             ):
+                if original.jpeg is None or capability not in requirements.forensic:
+                    continue
+                compact = capability is ForensicCapability.JPEG_DQ_MODES
                 try:
-                    original.jpeg.preflight(request.validated_file.size_bytes)
+                    allocation = original.jpeg.preflight(
+                        request.validated_file.size_bytes, dq_modes=compact
+                    )
                 except ValueError:
-                    coefficient_unavailable = "coefficient_budget"
-                else:
-                    planes = _prepare_jpeg_planes(
-                        request, original, artifacts, remaining_timeout_seconds
+                    coefficient_unavailable = "dq_mode_budget" if compact else "coefficient_budget"
+                    continue
+                if (
+                    compact
+                    and allocation.native_coefficients > _FORENSIC_POLICY.jpeg_coefficients
+                    and allocation.dq_mode_bytes > request.artifact_budget.remaining_bytes
+                ):
+                    coefficient_unavailable = "dq_artifact_budget"
+                    artifact_warning = (
+                        f"JPEG DQ projection needs {allocation.dq_mode_bytes} bytes; "
+                        f"{request.artifact_budget.remaining_bytes} bytes remain after PNG."
                     )
-                    representations.append(
-                        ForensicRepresentation(
-                            provenance=RepresentationProvenance(
-                                producer="pyjpegio",
-                                producer_version="0.3.0",
-                                profile="jpeg_coefficients",
-                                profile_version="1",
-                            ),
-                            facts=JpegCoefficientsDescriptor(header=original.jpeg, planes=planes),
-                        )
+                    break
+                planes = _prepare_jpeg_planes(
+                    request, original, artifacts, remaining_timeout_seconds, dq_modes=compact
+                )
+                profile: Literal["jpeg_coefficients", "jpeg_dq_modes"] = (
+                    "jpeg_dq_modes" if compact else "jpeg_coefficients"
+                )
+                representations.append(
+                    ForensicRepresentation(
+                        provenance=RepresentationProvenance(
+                            producer="pyjpegio",
+                            producer_version="0.3.0",
+                            profile=profile,
+                            profile_version="1",
+                        ),
+                        facts=JpegCoefficientsDescriptor(
+                            kind=profile, header=original.jpeg, planes=planes
+                        ),
                     )
+                )
+                break
             metadata["forensic"] = ForensicManifest(
                 source_sha256=request.validated_file.sha256,
                 media_type=self.media_type,
@@ -303,10 +332,17 @@ class ImagePreprocessor:
             ).to_metadata()
         frame_count = parameters.frame_count or 1
         image_warnings: tuple[str, ...] = (_MULTI_FRAME_WARNING,) if frame_count > 1 else ()
-        if coefficient_unavailable is not None:
+        if artifact_warning is not None:
+            image_warnings += (artifact_warning,)
+        elif coefficient_unavailable is not None:
+            ceiling = (
+                _JPEG_DQ_NATIVE_LIMIT
+                if coefficient_unavailable == "dq_mode_budget"
+                else _FORENSIC_POLICY.jpeg_coefficients
+            )
             image_warnings += (
-                "JPEG coefficient capability is unavailable: coefficient_budget (4194304 slots); "
-                "ordinary image preprocessing succeeded, JPEG forensics was not performed.",
+                f"JPEG coefficient representation unavailable: {coefficient_unavailable} "
+                f"({ceiling} padded slots); ordinary image preprocessing succeeded.",
             )
         return _prepared_media(request, self.media_type, artifacts, metadata, image_warnings)
 
@@ -663,6 +699,7 @@ class PreprocessingDispatcher:
             ForensicCapability.IMAGE_COORDINATES,
             ForensicCapability.JPEG_STRUCTURE,
             ForensicCapability.JPEG_COEFFICIENTS,
+            ForensicCapability.JPEG_DQ_MODES,
             ForensicCapability.AUDIO_PRECISION,
             ForensicCapability.AUDIO_SAMPLES,
             ForensicCapability.AUDIO_SPECTRAL,
@@ -1189,18 +1226,25 @@ def _prepare_jpeg_planes(
     original: OriginalImageFacts,
     artifacts: list[PreparedArtifact],
     remaining_timeout_seconds: Callable[[], float] | None,
+    *,
+    dq_modes: bool = False,
 ) -> tuple[NumericArtifact, ...]:
     assert original.jpeg is not None
-    allocation = original.jpeg.preflight(request.validated_file.size_bytes)
+    allocation = original.jpeg.preflight(request.validated_file.size_bytes, dq_modes=dq_modes)
+    tail = (len(_JPEG_DQ_MODES),) if dq_modes else (8, 8)
     planes = tuple(
-        NumericArtifact(artifact_id=f"jpeg_component_{i}", shape=(*shape, 8, 8), dtype="<i4")
+        NumericArtifact(
+            artifact_id=f"jpeg_component_{i}",
+            shape=(*shape, *tail),
+            dtype="<i2" if dq_modes else "<i4",
+        )
         for i, shape in enumerate(allocation.block_shapes)
     )
     try:
         _FORENSIC_POLICY.check_artifacts(
             request.artifact_budget,
             total_count=len(artifacts) + len(planes),
-            additional_bytes=allocation.output_bytes,
+            additional_bytes=sum(p.nbytes for p in planes),
         )
         for plane in planes:
             reference = _register(
@@ -1220,7 +1264,7 @@ def _prepare_jpeg_planes(
             artifacts.append(
                 PreparedArtifact(
                     artifact_id=plane.artifact_id,
-                    artifact_type="jpeg_coefficients",
+                    artifact_type="jpeg_dq_modes" if dq_modes else "jpeg_coefficients",
                     artifact_ref=reference,
                     format="forensic_raw",
                 )
@@ -1231,6 +1275,7 @@ def _prepare_jpeg_planes(
                 source,
                 request.validated_file.sha256,
                 timeout_seconds=_operation_timeout(remaining_timeout_seconds),
+                dq_modes=dq_modes,
             )
         )
         for plane, artifact in zip(planes, artifacts[-len(planes) :], strict=True):

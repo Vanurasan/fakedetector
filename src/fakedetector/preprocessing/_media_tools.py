@@ -54,6 +54,7 @@ from fakedetector.preprocessing._models import (
 )
 from fakedetector.preprocessing._requirements import (
     _FORENSIC_POLICY,
+    _JPEG_DQ_MODES,
     ForensicResourcePolicy,
 )
 
@@ -1213,7 +1214,7 @@ _JPEG_PROCESS_SECONDS = 30.0
 
 
 def _decode_jpeg_coefficients(
-    source: Path, source_sha256: str, *, timeout_seconds: float | None
+    source: Path, source_sha256: str, *, timeout_seconds: float | None, dq_modes: bool = False
 ) -> None:
     """Only the child imports jpegio. Files have already been registered and charged."""
     if source.name != "source":
@@ -1241,7 +1242,7 @@ def _decode_jpeg_coefficients(
                 "-c",
                 "from fakedetector.preprocessing._media_tools import _jpeg_child_main; "
                 "_jpeg_child_main()",
-                "--jpeg-child-v1",
+                "--jpeg-dq-modes-v1" if dq_modes else "--jpeg-child-v1",
                 source_sha256,
             ],
             cwd=source.parent,
@@ -1271,7 +1272,7 @@ def _decode_jpeg_coefficients(
         raise PreprocessingError("infrastructure", "jpeg_native_protocol")
 
 
-def _jpeg_child(source_sha256: str) -> None:
+def _jpeg_child(source_sha256: str, *, dq_modes: bool = False) -> None:
     """Closed child entry: bounded source, preflight again, fixed-size mapped outputs."""
     from fakedetector._filesystem import require_regular_file
 
@@ -1282,14 +1283,15 @@ def _jpeg_child(source_sha256: str) -> None:
     structure = _parse_jpeg(data)
     if hashlib.sha256(data).hexdigest() != source_sha256:
         raise ValueError("source identity")
-    allocation = structure.header.preflight(len(data))
+    allocation = structure.header.preflight(len(data), dq_modes=dq_modes)
     del data
     targets = tuple(
         Path(f"jpeg_component_{index}.raw") for index in range(len(allocation.block_shapes))
     )
+    block_bytes = len(_JPEG_DQ_MODES) * 2 if dq_modes else 64 * 4
     for target, shape in zip(targets, allocation.block_shapes, strict=True):
         require_regular_file(target)
-        if target.stat().st_size != shape[0] * shape[1] * 64 * 4:
+        if target.stat().st_size != shape[0] * shape[1] * block_bytes:
             raise ValueError("output extent")
     jpegio = importlib.import_module("jpegio")
     decoded = jpegio.read("source")
@@ -1323,21 +1325,27 @@ def _jpeg_child(source_sha256: str) -> None:
         targets, allocation.block_shapes, decoded.coef_arrays, strict=True
     ):
         rows, columns = shape
+        bits = 16 if dq_modes else 32
         if (
             plane.shape != (rows * 8, columns * 8)
             or plane.dtype.kind not in {"i", "u"}
-            or int(plane.min()) < -(1 << 31)
-            or int(plane.max()) >= 1 << 31
+            or int(plane.min()) < -(1 << (bits - 1))
+            or int(plane.max()) >= 1 << (bits - 1)
         ):
             raise ValueError("native coefficient layout or range")
         with (
             target.open("r+b") as output,
-            mmap.mmap(output.fileno(), rows * columns * 256, access=mmap.ACCESS_WRITE) as mapped,
+            mmap.mmap(
+                output.fileno(), rows * columns * block_bytes, access=mmap.ACCESS_WRITE
+            ) as mapped,
         ):
             for row in range(rows):
                 blocks = plane[row * 8 : (row + 1) * 8].reshape(8, columns, 8).transpose(1, 0, 2)
-                mapped[row * columns * 256 : (row + 1) * columns * 256] = blocks.astype(
-                    "<i4", copy=False
+                if dq_modes:
+                    blocks = np.stack([blocks[:, u, v] for u, v in _JPEG_DQ_MODES], axis=1)
+                row_bytes = columns * block_bytes
+                mapped[row * row_bytes : (row + 1) * row_bytes] = blocks.astype(
+                    "<i2" if dq_modes else "<i4", copy=False
                 ).tobytes(order="C")
             mapped.flush()
     sys.stdout.write(
@@ -1348,10 +1356,10 @@ def _jpeg_child(source_sha256: str) -> None:
 
 
 def _jpeg_child_main() -> None:
-    if len(sys.argv) != 3 or sys.argv[1] != "--jpeg-child-v1":
+    if len(sys.argv) != 3 or sys.argv[1] not in {"--jpeg-child-v1", "--jpeg-dq-modes-v1"}:
         sys.exit(2)
     try:
-        _jpeg_child(sys.argv[2])
+        _jpeg_child(sys.argv[2], dq_modes=sys.argv[1] == "--jpeg-dq-modes-v1")
     except Exception:
         # Do not emit native objects, paths, exception text, or a traceback.
         sys.exit(2)

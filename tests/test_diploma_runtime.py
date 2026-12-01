@@ -214,9 +214,12 @@ def test_diploma_real_preprocessing_workers_api_webui_persistence_cleanup(
     assert real_worker_processes and real_subprocesses
 
 
-@pytest.mark.parametrize("mode,subsampling", [("L", 0), ("RGB", 0), ("RGB", 1), ("RGB", 2)])
-def test_jpeg_forensic_cap_preserves_ordinary_analysis_api_persistence_and_cleanup(
-    tmp_path, mode, subsampling
+@pytest.mark.parametrize(
+    "mode,subsampling,noisy",
+    [("L", 0, False), ("RGB", 0, False), ("RGB", 1, False), ("RGB", 2, False), ("RGB", 0, True)],
+)
+def test_large_jpeg_projection_preserves_ordinary_analysis_api_persistence_and_cleanup(
+    tmp_path, mode, subsampling, noisy
 ):
     config = _config(tmp_path)
     config.analyzers.image.enabled = [
@@ -225,8 +228,13 @@ def test_jpeg_forensic_cap_preserves_ordinary_analysis_api_persistence_and_clean
         "image_jpeg_double_quantization",
     ]
     payload = io.BytesIO()
-    with Image.new(mode, (3072, 2048), 128 if mode == "L" else (30, 80, 130)) as image:
-        image.save(payload, format="JPEG", subsampling=subsampling)
+    if noisy:
+        rng = np.random.default_rng(27)
+        source = Image.fromarray(rng.integers(0, 256, (2300, 2800, 3), dtype=np.uint8))
+    else:
+        source = Image.new(mode, (3072, 2048), 128 if mode == "L" else (30, 80, 130))
+    with source:
+        source.save(payload, format="JPEG", quality=90, subsampling=subsampling)
     data = payload.getvalue()
     with TestClient(create_app(config)) as client:
         response = _post_api(client, "synthetic-large.jpg", "image/jpeg", data)
@@ -238,11 +246,15 @@ def test_jpeg_forensic_cap_preserves_ordinary_analysis_api_persistence_and_clean
         assert [a["status"] for a in result["analyzers"]] == [
             "completed",
             "completed",
-            "not_applicable",
+            "not_applicable" if noisy else "completed",
         ]
         dq = result["analyzers"][-1]
-        assert dq["raw_metrics"] == {} and not dq["applicable"]
-        assert "coefficient_budget" in dq["summary"]
+        if noisy:
+            assert not dq["applicable"] and dq["raw_metrics"] == {}
+            assert "jpeg_coefficients_artifact_budget" in dq["summary"]
+        else:
+            assert dq["applicable"] and dq["raw_metrics"]["decision"] == "insufficient_evidence"
+            assert dq["raw_metrics"]["modes"][0]["n"] == 98304
         assert result["risk_assessment"]["probability"] is None
         assert result["cleanup"]["status"] == "completed"
         assert not (Path(config.temporary_storage.root_path) / analysis_id).exists()

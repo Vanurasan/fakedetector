@@ -18,7 +18,6 @@ from fakedetector.domain import AnalyzerResult, ImageTechnicalParameters, MediaT
 from fakedetector.preprocessing._media_tools import (
     ImageTile,
     TileRegion,
-    extract_image_tiles,
     finite_differences,
     high_pass_residual,
     periodic_hann,
@@ -31,16 +30,20 @@ _LIMITATION = (
     "Sixteen fixed cores cover only part of the oriented raster."
 )
 
+# At most 48 MB of decoded Pillow pixel storage; numerical kernels use only crops.
+_MAX_IMAGE_PIXELS = 12_000_000
+
+
+def _supported_size(width: int, height: int) -> bool:
+    return min(width, height) >= 512 and width * height <= _MAX_IMAGE_PIXELS
+
 
 def _image_applicability(request: AnalyzerRequest) -> ApplicabilityResult:
     if request.media_type is not MediaType.IMAGE:
         return ApplicabilityResult(False, "media_type")
     parameters = request.file_facts.technical_parameters
     assert isinstance(parameters, ImageTechnicalParameters)
-    if (
-        min(parameters.width, parameters.height) < 512
-        or parameters.width * parameters.height > 2**22
-    ):
+    if not _supported_size(parameters.width, parameters.height):
         return ApplicabilityResult(False, "image_dimensions")
     artifacts = _artifacts(request, "normalized_image")
     if not artifacts:
@@ -50,7 +53,7 @@ def _image_applicability(request: AnalyzerRequest) -> ApplicabilityResult:
     with artifacts[0].content.open_for_read() as stream, Image.open(stream) as image:
         if image.format != "PNG" or image.mode not in ("RGB", "RGBA"):
             raise ValueError("unexpected normalized representation")
-        if min(image.size) < 512 or image.width * image.height > 2**22:
+        if not _supported_size(*image.size):
             return ApplicabilityResult(False, "image_dimensions")
     return ApplicabilityResult(True)
 
@@ -64,16 +67,23 @@ def _tiles(request: AnalyzerRequest) -> tuple[tuple[ImageTile, ...], tuple[int, 
         if (
             image.format != "PNG"
             or image.mode not in ("RGB", "RGBA")
-            or min(width, height) < 512
-            or width * height > 2**22
+            or not _supported_size(width, height)
         ):
             raise ValueError("unsupported normalized raster")
-        regions = tuple(
-            TileRegion(2 + i * (width - 132) // 3, 2 + j * (height - 132) // 3, 128, 128)
-            for j in range(4)
-            for i in range(4)
-        )
-        return extract_image_tiles(np.asarray(image), regions, halo=2), (width, height)
+        # Every core is inset by two pixels, including at the image edges.
+        # Copy its real halo together with the core before releasing the raster.
+        tiles = []
+        channels = len(image.getbands())
+        for row in range(4):
+            top = row * (height - 132) // 3
+            for column in range(4):
+                left = column * (width - 132) // 3
+                with image.crop((left, top, left + 132, top + 132)) as crop:
+                    pixels = np.frombuffer(crop.tobytes(), dtype=np.uint8).reshape(
+                        132, 132, channels
+                    )
+                tiles.append(ImageTile(pixels, TileRegion(left + 2, top + 2, 128, 128), halo=2))
+        return tuple(tiles), (width, height)
 
 
 @dataclass(frozen=True)

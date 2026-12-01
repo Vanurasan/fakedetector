@@ -1334,7 +1334,7 @@ M1-C — общие bounded deterministic image residual kernels; M1-D — sourc
 audio windows и numeric framing/STFT; M1-E — bounded stream/packet/frame timing.
 M1-F реализует dense RGB windows и региональное A/V timing mapping.
 У четырёх анализаторов, существовавших до Macro 2, новые требования отсутствуют.
-`image_jpeg_double_quantization@1.0.0` запрашивает `jpeg_coefficients`
+`image_jpeg_double_quantization@1.0.0` запрашивает `jpeg_dq_modes`
 с указанными ниже зависимостями через существующий механизм.
 Публичные схемы, локализация, риск, полнота и YAML не изменяются.
 
@@ -1344,7 +1344,7 @@ M1-F реализует dense RGB windows и региональное A/V timing
 
 - image: `original_image`, `image_coordinates → original_image`,
   `jpeg_structure → original_image`,
-  `jpeg_coefficients → jpeg_structure + image_coordinates`,
+  `jpeg_coefficients` и `jpeg_dq_modes` требуют `jpeg_structure + image_coordinates`,
   `residual_raster → image_coordinates`;
 - audio и video: `audio_precision`, `audio_samples → audio_precision`,
   `audio_spectral → audio_samples`, `stream_timing`,
@@ -1383,7 +1383,7 @@ AV — на выбранные streams и региональные packet/frame 
 Такие ссылки не являются путями или разрешением произвольного чтения.
 
 **Числовые данные.** `NumericArtifact` описывает opaque ID, положительную shape
-ранга 1–4 и закрытый dtype: `|u1`, `<i4`, `<i8`, `<f8`, `<c16`. Формат — raw
+ранга 1–4 и закрытый dtype: `|u1`, `<i2`, `<i4`, `<i8`, `<f8`, `<c16`. Формат — raw
 C-order, без заголовка, padding, object arrays и pickle; endian задан явно.
 Точная длина выводится из shape/itemsize с проверкой произведения до выделения
 памяти и должна совпасть с файлом. `AnalyzerRequest.read_numeric` сверяет
@@ -1392,7 +1392,8 @@ descriptor с source-bound manifest, проверяет длину через re
 backing buffer; включить запись через `setflags` невозможно:
 одного `frozen=True` или снятого writeable flag у изменяемого владельца недостаточно.
 
-Коэффициенты имеют оси `(block_y, block_x, 8, 8)` в native SOF component order,
+Полные коэффициенты имеют оси `(block_y, block_x, 8, 8)`. Проекция DQ хранит
+девять выбранных signed AC в `(block_y, block_x, 9)`. Обе используют порядок SOF,
 без применения EXIF. Растр имеет `(y, x, channel)` и явные ориентированные
 диапазоны. Audio имеет `(sample, channel)`, абсолютный диапазон source samples
 `[start, stop)` и исходный channel order. `<i4` содержит signed codes с младшим
@@ -1433,7 +1434,7 @@ safety envelope, не production sampling defaults и не YAML. Значени�
 | Объект | Потолок и единицы |
 |---|---|
 | Manifest / numeric artifact | 16 384 UTF-8 байта / 64 MiB на один numeric artifact |
-| JPEG | input 32 MiB, 256 markers/scans, 1 MiB marker payload, суммарно `2^22` native padded coefficients |
+| JPEG | input 32 MiB, 256 markers/scans, 1 MiB marker payload, до `2^22` native padded coefficients для полных плоскостей, до `2^25` для проекции DQ |
 | Raster / tiles | `2^22` pixels, 16 tiles до 512×512, halo до 2, временная память residual до 32 MiB |
 | Audio | 3 окна до 10 s, до `2^20` samples вместе по каналам на окно, до 192 kHz / 8 channels |
 | Spectral | FFT до 4096, hop от FFT/4 до FFT, 8192 time/channel frames, batch до 32 |
@@ -1909,7 +1910,7 @@ baseline/progressive, 1–4 уникальных components, sampling factors 1�
 Native оценка округляет оба измерения до полного MCU:
 `ceil(W/(8*max_h))*ceil(H/(8*max_v))*64*sum(h*v)`.
 Ограничение применяется к padded allocation, а не только к выдаваемым planes;
-int32 output bytes и native 16-bit coefficient bytes учитываются отдельно.
+объём выходных плоскостей и native 16-bit coefficient bytes учитываются отдельно.
 Это не оценка всего RSS: source copy, markers, native overhead и временные
 копии измерены отдельно в M1-B; совместные измерения и допуск описаны в M1-G.
 
@@ -1937,24 +1938,26 @@ DHT допускает штатную progressive-переустановку; SO
 Нормализованный PNG сохраняет прежний Pillow pipeline; JPEG coefficients остаются
 в native coordinates. Non-JPEG даёт original facts с `jpeg=None`, без child.
 Producer/profile версии original facts — `fakedetector/1`, `original_image/1`;
-коэффициентов — `pyjpegio/0.3.0`, `jpeg_coefficients/1`. SHA-256 перечитываемого
+коэффициентов — `pyjpegio/0.3.0` с профилем `jpeg_coefficients/1` (все 64 значения
+блока, int32) либо `jpeg_dq_modes/1` (девять AC DQ-HIST-1, int16). SHA-256 перечитываемого
 controlled source проверяется в parent и повторно в child.
 
-**M8-R2H: недоступность отдельной JPEG capability.** SOF/marker parsing
-проверяет структуру и глобальный Pillow pixel ceiling независимо от бюджета
-коэффициентов. Потолок `2^22` MCU-padded slots сохраняется перед любым native
-coefficient decode и резервированием planes. Его превышение не запрещает
-обычную безопасную нормализацию. Внутренний `ForensicManifest` получает
-`jpeg_coefficients_unavailable="coefficient_budget"`; default `null` позволяет
-читать прежние manifests. Это состояние допустимо только для original JPEG,
-реально превышающего coefficient ceiling, и несовместимо с coefficient descriptor.
-Никакие coefficient artifacts не регистрируются. DQ возвращает существующий
-`not_applicable`, `applicable=false`, пустые raw metrics и причину
-`jpeg_coefficients_coefficient_budget`; preprocessing добавляет предупреждение
-об отсутствующей forensic проверке. Некорректная структура/entropy, глобальные
-decode/byte limits, native decoder failure и общий artifact budget по-прежнему
-дают контролируемый отказ. Они не перехватываются как capability omission.
-Новых top-level полей `AnalysisResult` или YAML нет.
+**Недоступность отдельного представления JPEG.** Оба процесса проверяют оценку
+MCU до native decode. Для запроса полных плоскостей потолок составляет 2^22 слотов,
+для девяти AC — 2^25. При совместном запросе допустимые полные плоскости обслуживают
+оба потребителя. Если бюджет полной плоскости превышен, в manifest фиксируется
+`jpeg_coefficients_unavailable="coefficient_budget"`, а проекция DQ проверяется
+отдельно. Превышение предела самой проекции обозначается `dq_mode_budget`.
+Для входов, которым прежде не предоставлялись полные коэффициенты из-за
+предела 2^22, admission DQ также сравнивает точный размер проекции с остатком
+общего бюджета после записи PNG. При нехватке места до регистрации или
+записи нового файла manifest получает `dq_artifact_budget`. Предупреждение
+сообщает нужный объём и остаток в байтах. DQ получает `not_applicable`
+с причиной `jpeg_coefficients_artifact_budget`. При превышении предела
+MCU код причины — `jpeg_coefficients_coefficient_budget`. Валидатор сверяет
+границы SOF для каждого основания. Учет фактических байтов принадлежит
+preprocessing. Некорректный JPEG, ошибки декодера, timeout и нарушения
+бюджета при резервировании или записи сохраняют обработку отказа.
 
 Private child работает с ASCII basename `source` в существующем controlled cwd,
 без aliases и изменения cwd родителя. На Windows запускается реальный CPython
@@ -1975,10 +1978,10 @@ Raw stderr и exception text не сохраняются; warnings не стан
 заполняется через общий `open_output`: весь физический объём учтён заранее.
 Child проверяет существующие ordinary files и их точную длину, затем перезаписывает
 только фиксированные mmap extents. Для каждой plane проверяются geometry,
-integer dtype и полный диапазон int32 перед преобразованием; запись идёт по
+integer dtype и диапазон целевого типа до преобразования. Запись идёт по
 одному block row без полной транспонированной копии. Parent повторно сверяет
 длины. Частично записанные файлы остаются под прежним lifecycle cleanup.
-Только явный `jpeg_coefficients` demand включает child; состав каталога
+Только явный запрос полных коэффициентов или проекции DQ включает child; состав каталога
 определён в `PROJECT.md` §6.10.
 G2 сохраняет NumPy/OpenCV без SciPy; G3 — hybrid precision facts/windows;
 G4 размещает timing/ffprobe в preprocessing и расширяет существующую bounded

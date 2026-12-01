@@ -48,6 +48,7 @@ from fakedetector.preprocessing._models import (
     OriginalImageFacts,
     RepresentationProvenance,
 )
+from fakedetector.preprocessing._requirements import ForensicCapability, PreprocessingRequirements
 from fakedetector.preprocessing._service import ImagePreprocessor
 
 with pytest.MonkeyPatch.context() as _imports:
@@ -479,7 +480,7 @@ def test_worker_payload_exact_boundary_and_allocation_failure(tmp_path, monkeypa
 
 
 @contextmanager
-def _prepared(tmp_path, data, *, max_size_mb=None):
+def _prepared(tmp_path, data, *, max_size_mb=None, requirements=None):
     source = tmp_path / "source_image"
     source.write_bytes(data)
     with Image.open(io.BytesIO(data)) as image:
@@ -493,7 +494,7 @@ def _prepared(tmp_path, data, *, max_size_mb=None):
         )
     try:
         prepared = ImagePreprocessor(ImagePreprocessingConfig()).prepare(
-            case.request, _DEFINITION.preprocessing_requirements
+            case.request, requirements or _DEFINITION.preprocessing_requirements
         )
         yield AnalyzerRequest(
             analysis_id="a" * 32,
@@ -551,11 +552,20 @@ def test_real_preprocessing_and_spawned_worker(tmp_path, mode, subsampling, prog
                 second, format="JPEG", quality=90, subsampling=subsampling, progressive=progressive
             )
             data = second.getvalue()
+    full = PreprocessingRequirements(forensic=frozenset({ForensicCapability.JPEG_COEFFICIENTS}))
+    full_path = tmp_path / "full"
+    full_path.mkdir()
+    with _prepared(full_path, data, requirements=full) as request:
+        oracle = oracle_measure(request)
     with _prepared(tmp_path, data) as request:
         result = _ANALYZER.analyze(request)
-        assert result.raw_metrics["median"] == oracle_score(
-            oracle_measure(request), "empty_fraction"
-        )
+        assert result.raw_metrics["median"] == oracle_score(oracle, "empty_fraction")
+        for measured, reference in zip(result.raw_metrics["modes"], oracle, strict=True):
+            assert {k: measured[k] for k in asdict(reference.histogram)} == asdict(
+                reference.histogram
+            )
+            assert measured["excluded_blocks"] == reference.excluded_blocks
+            assert measured["q2"] == reference.q2
         assert result.raw_metrics["decision"] == (
             "positive" if history == "aligned" else "no_signal"
         )
@@ -584,7 +594,7 @@ def test_preprocessing_failure_keeps_framework_semantics(tmp_path, monkeypatch, 
     from fakedetector.core._bounded_process import ProcessResult
     from fakedetector.preprocessing._errors import PreprocessingError
 
-    size = (1024, 1024)
+    size = (2048, 2048)
     data = io.BytesIO()
     Image.new("L", size, 128).save(data, format="JPEG")
     if failure == "decode":
@@ -611,10 +621,12 @@ def test_large_jpeg_capability_unavailable_without_native_allocation(
 
     monkeypatch.setattr("fakedetector.preprocessing._service._decode_jpeg_coefficients", forbidden)
     data = io.BytesIO()
+    # Tighten the DQ ceiling for this fixture to avoid a 32 MP raster per layout.
+    monkeypatch.setattr("fakedetector.preprocessing._models._JPEG_DQ_NATIVE_LIMIT", 1 << 22)
     with Image.new(mode, (3072, 2048), 128 if mode == "L" else (30, 80, 130)) as image:
         image.save(data, format="JPEG", subsampling=subsampling)
     with _prepared(tmp_path, data.getvalue()) as request:
-        assert request.forensic.jpeg_coefficients_unavailable == "coefficient_budget"
+        assert request.forensic.jpeg_coefficients_unavailable == "dq_mode_budget"
         assert [a.artifact_type for a in request.artifacts] == ["normalized_image"]
         response = json.loads(_execute_worker(_worker(request)))
         assert response["kind"] == "result"
@@ -646,3 +658,42 @@ def test_large_admitted_jpeg_through_preprocessing(tmp_path):
         assert envelope["kind"] == "result"
         assert envelope["result"]["raw_metrics"]["decision"] == "insufficient_evidence"
         assert envelope["result"]["raw_metrics"]["modes"][0]["n"] == 65536
+
+
+@pytest.mark.parametrize("width,accepted", [(8191, True), (8192, True), (8193, False)])
+def test_dq_projection_native_slot_limit(width, accepted):
+    header = JpegHeader(
+        width=width,
+        height=4096,
+        precision_bits=8,
+        coding="baseline",
+        components=(
+            JpegComponent(
+                component_id=1, horizontal_sampling=1, vertical_sampling=1, quantization_table_id=0
+            ),
+        ),
+    )
+    if accepted:
+        allocation = header.preflight(1, dq_modes=True)
+        assert allocation.native_coefficients == 1 << 25
+        assert allocation.output_coefficients // 64 * 9 * 2 == 9 << 20
+    else:
+        with pytest.raises(ValueError):
+            header.preflight(1, dq_modes=True)
+
+
+@pytest.mark.parametrize("width,kind", [(1000, "jpeg_coefficients"), (2056, "jpeg_dq_modes")])
+def test_mixed_demand_preserves_full_planes_or_declares_their_limit(tmp_path, width, kind):
+    both = PreprocessingRequirements(
+        forensic=frozenset({ForensicCapability.JPEG_COEFFICIENTS, ForensicCapability.JPEG_DQ_MODES})
+    )
+    buffer = io.BytesIO()
+    with Image.new("L", (width, 2048), 128) as image:
+        image.save(buffer, format="JPEG")
+    with _prepared(tmp_path, buffer.getvalue(), requirements=both) as request:
+        manifest = request.forensic
+        assert manifest.representations[1].facts.kind == kind
+        expected_reason = "coefficient_budget" if kind == "jpeg_dq_modes" else None
+        assert manifest.jpeg_coefficients_unavailable == expected_reason
+        assert _ANALYZER.check_applicability(request).applicable
+        assert len(_ANALYZER.analyze(request).raw_metrics["modes"]) == 9

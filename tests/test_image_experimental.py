@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from PIL import PngImagePlugin
 from support.diploma_inputs import audio_request, image_request, worker_request
 
 from fakedetector.analyzers._image_experimental import (
@@ -14,12 +15,63 @@ from fakedetector.analyzers._image_experimental import (
     _peers,
     _periodogram,
     _TileContext,
+    _tiles,
 )
 from fakedetector.analyzers._worker import _execute_worker, _SpawnedWorkerRunner
 from fakedetector.domain import AnalyzerResult, AnalyzerStatus
-from fakedetector.preprocessing._media_tools import TileRegion
+from fakedetector.preprocessing._media_tools import TileRegion, extract_image_tiles
 
 ANALYZERS = [ImageNoiseResidualConsistencyAnalyzer(), ImageResamplingConsistencyAnalyzer()]
+
+
+@pytest.mark.parametrize("channels", [3, 4])
+def test_cropped_tiles_equal_full_raster_reference(tmp_path, channels):
+    # Non-divisible extents exercise the grid rounding and all four outer edges.
+    pixels = np.random.default_rng(149).integers(0, 256, (535, 577, channels), dtype="u1")
+    tiles, size = _tiles(image_request(tmp_path, pixels))
+    assert size == (577, 535)
+    regions = tuple(
+        TileRegion(2 + i * (577 - 132) // 3, 2 + j * (535 - 132) // 3, 128, 128)
+        for j in range(4)
+        for i in range(4)
+    )
+    for actual, expected in zip(tiles, extract_image_tiles(pixels, regions, halo=2), strict=True):
+        assert actual.region == expected.region
+        assert actual.halo == expected.halo
+        np.testing.assert_array_equal(actual.pixels, expected.pixels)
+
+
+def test_local_pixel_limit_inclusive_and_checked_before_decode(tmp_path, monkeypatch):
+    # Broadcast a single pixel so the fixture generator needs no full input allocation.
+    pixel = np.array([100, 150, 200], dtype="u1")
+    request = image_request(tmp_path, np.broadcast_to(pixel, (3000, 4000, 3)))
+    for analyzer in ANALYZERS:
+        assert analyzer.check_applicability(request).applicable
+        assert analyzer.analyze(request).raw_metrics["oriented_size"] == [4000, 3000]
+
+    oversized = image_request(tmp_path, np.broadcast_to(pixel, (3001, 4000, 3)))
+    mismatched = replace(request, artifacts=oversized.artifacts)
+
+    def unexpected_decode(*args):
+        pytest.fail("oversized PNG decoded")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", unexpected_decode)
+    for analyzer in ANALYZERS:
+        assert not analyzer.check_applicability(oversized).applicable
+        assert not analyzer.check_applicability(mismatched).applicable
+        with pytest.raises(ValueError, match="unsupported normalized raster"):
+            analyzer.analyze(mismatched)
+
+
+@pytest.mark.parametrize("analyzer", ANALYZERS, ids=lambda a: a.analyzer_id)
+def test_truncated_pixel_payload_is_a_worker_error(tmp_path, analyzer):
+    request = image_request(tmp_path, _checker())
+    path = request.artifacts[0].content._local_path
+    payload = path.read_bytes()
+    path.write_bytes(payload[: len(payload) // 2])
+    assert analyzer.check_applicability(request).applicable
+    envelope = json.loads(_execute_worker(worker_request(analyzer, request)))
+    assert envelope["kind"] == "analyzer_error"
 
 
 def _checker(size=768):

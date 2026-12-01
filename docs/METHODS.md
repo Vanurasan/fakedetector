@@ -256,10 +256,15 @@ corpus harness и runtime-данных. Исторические evidence trees 
 [M2-BR1 §§4–5](research/2026-09-24-image-noise-resampling-method-selection.md)
 приняты как experimental измерения без порога. Вход — обязательный legacy
 `normalized_image` PNG RGB/RGBA; дополнительный demand отсутствует, готовый
-residual artifact не предполагается. Обе стороны ≥512, pixels≤2^22,
-без resize для обхода лимита. Сетка 4×4: starts `2+floor(i*(size−132)/3)`,
-cores 128², halo 2. Общие `extract_image_tiles`, BT.601 luminance,
-`finite_differences`, binomial5 residual; только bounded tile arithmetic.
+residual artifact не предполагается. Обе стороны ≥512 px, площадь ≤12 000 000 px
+для исходного и ориентированного изображения. Размеры PNG проверяются до
+декодирования. Каждый worker декодирует один PNG с исходным разрешением
+(до 48 МБ пикселей при 4 байтах/пиксель). В численную обработку передаются
+16 окон 132×132 из этого буфера. Начала ядер сетки 4×4 равны
+`2+floor(i*(size−132)/3)`, ядра 128², halo 2. Полный контекст каждого
+ядра лежит внутри растра. Размер независимой копии всех окон RGBA составляет
+1 115 136 байт. После закрытия растра используются общие BT.601 luminance,
+`finite_differences` и binomial5 residual с прежними лимитами рабочих массивов.
 
 N-MAD: строгий RGB support (4,251), alpha 255, erosion 5×5 и g≤8;
 ≥8192 support pixels, median(g)≤12, median(Y)∈[16,239]. Unscaled residual MAD,
@@ -1065,11 +1070,12 @@ patches и 8/20 benign crop/recompress, что не даёт достаточн�
 Только `image`, JPEG с уже успешной Macro 1 предобработкой: 8-bit SOF0/SOF2,
 `OriginalImageFacts`, `JpegHeader`, выбранные по component selectors DQT и
 `JpegCoefficientsDescriptor(decode_quality="clean")`.
-Demand — существующий `jpeg_coefficients` с его зависимостями; чтение только
-через `AnalyzerRequest.read_numeric`. Нет локального JPEG parser/decode,
-реконструкции DCT из PNG или повторного кодирования.
-
-Planes — `<i4`, `(block_y, block_x, 8, 8)`, native SOF order; DQT — natural
+DQ запрашивает `jpeg_dq_modes` и читает данные через `AnalyzerRequest.read_numeric`.
+После проверки диапазона native decoder передаёт девять подписанных AC-значений
+каждого блока в порядке мод, указанном ниже. Оси плоскости — `(block_y, block_x, mode)`,
+тип — little-endian int16. При совместном запросе доступных полных плоскостей
+те же девять мод выбираются из исходного `(block_y, block_x, 8, 8)` int32.
+Оба представления используют порядок компонент SOF. DQT — natural
 row-major, не zigzag. Компоненты не называются Y/Cb/Cr по одному индексу:
 manifest не гарантирует такую семантическую маркировку. Каждая plane измеряется
 отдельно; никаких объединённых chroma/luma histogram и голосования каналов.
@@ -1363,42 +1369,21 @@ mode, регион или другой analyzer ID не создают неза�
 По `CONTRACTS.md` §11.4 в группе учитывается максимальный вклад severity,
 остальные findings остаются объяснением без повторного вклада. Grid не активируется.
 
-Demand — только существующий `jpeg_coefficients`; зависимости
-`jpeg_structure`, `image_coordinates`, `original_image` раскрываются штатно.
-Нормализованный PNG остаётся обязательным продуктом preprocessing, но DQ его
-не читает, не вычисляет DCT из pixels и не запрашивает residual/grid pipeline.
-Границы `CONTRACTS.md` §7.5 / `ForensicResourcePolicy` сохраняются: JPEG input
-32 MiB (и более строгий configured intake limit), 256 markers/scans, 1 MiB
-marker payload, суммарно `2^22` native **MCU-padded** coefficients, raster
-`2^22` pixels. Это hard envelope, не доказательство переносимости порога.
+Правила передачи коэффициентов, защиты входа и совместного запроса приведены
+в CONTRACTS §7.5. Для проекции DQ максимум B = 2^25 / 64 = 524 288 блоков
+по всем компонентам с MCU padding. Декодер pyjpegio хранит до 64 MiB JCOEF
+и до 128 MiB native int32. Он переносит по одной строке блоков девять
+signed int16 AC, до 9 MiB по всем выходным плоскостям вместе. Нормализованный
+PNG учитывается в общем бюджете артефактов. Принимаются исходные коэффициенты
+без преобразований геометрии или повторного кодирования.
 
-Пусть B — сумма полных блоков: `B<=2^22/64=65536`. Histogram passes — O(9B),
-в предлагаемом L/RGB scope FFT — до 27 преобразований длины не более 65536,
-O(27 L log L). Компоненты и modes обрабатываются последовательно, не
-накапливаются planes/histograms/spectra всех modes. Совокупные int32 planes
-Macro 1 — до 16 MiB, native 16-bit coefficients — до 8 MiB в decoder child;
-это не сумма полного RSS процессов.
-
-Bounded workspace одного mode (максимум 65536 observations/bins): contiguous
-int32 values до 256 KiB, перевод/смещение int64 — до двух буферов по 512 KiB,
-int64 histogram до 512 KiB, normalized/padded float64 vectors — до двух
-буферов по 512 KiB, complex128 rFFT — до 524 304 bytes и amplitude float64
-до 262 152 bytes. Явные числовые temporaries вместе <4 MiB на mode;
-профиль выделяет им максимум 8 MiB с запасом, без нового config/policy поля.
-Одна читаемая immutable plane до 16 MiB; transient копии controlled reader,
-FFT/native allocator и Python overhead не выдаются за включённые в эти 8 MiB.
-Эти числовые границы не определяют фактический общий RSS. Статус измерений
-worker RSS и ограничения оценки совокупного пика preprocessing и workers —
-в [ROADMAP](ROADMAP.md); измеренный worker RSS не подтверждает такой общий пик.
-Не использовать 32 MiB residual workspace как дополнительный JPEG artifact budget.
-
-Новых видов artifacts нет: существующие numeric component files и PNG
-учитываются вместе с прочими файлами в `_GeneratedArtifactBudget` и лимите
-256 artifacts, регистрируются до записи и удаляются общим lifecycle.
-64 MiB на numeric artifact не отменяют более строгий JPEG ceiling и общий
-configured budget. В R2 2048² noise был корректно отклонён, потому что PNG
-плюс 16 MiB coefficients превышали общий 20 MiB budget; лимит не увеличивается,
-downsampling и fallback для получения решения запрещены.
+Гистограммы вычисляются последовательно за O(9B), их диапазон ограничен
+65 536 целыми значениями. Перевод ряда одной моды в int64 и смещение индексов
+требуют до двух массивов по 4 MiB. Максимальная FFT имеет 65 536 точек,
+до 27 FFT для трёх компонент. Пиковый RSS включает также декодер,
+библиотеки, файловые отображения, immutable backing и прочие буферы процесса.
+Прямой запрос всех 64 коэффициентов обслуживается в прежних пределах
+2^22 слотов и 16 MiB артефактов.
 
 Принятые измерения, не новый benchmark: в R3C validation700 сумма DQ 13,21 s,
 preprocessing 251,65 s; в R3D на 320 endpoints DQ 6,622 s, preprocessing
@@ -1412,7 +1397,7 @@ Python 3.12.10, NumPy 2.5.2, Pillow 12.3.0, pyjpegio 0.3.0. Это свидет�
 
 Preprocessing остаётся владельцем decode/preflight/resource failures:
 unsupported coding/precision, native warning/error/timeout, превышение
-artifact/input/coefficient budget не превращаются в Finding, `not_applicable`
+artifact/input budget не превращаются в Finding, `not_applicable`
 или no_signal. Применимость проверяется только после успешной предобработки.
 Native child использует `min(30 s, remaining budget)`; analyzer worker —
 существующий analyzer timeout и remaining overall budget (§8.5–8.6).

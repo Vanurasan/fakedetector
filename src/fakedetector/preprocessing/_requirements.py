@@ -21,6 +21,7 @@ class ForensicCapability(StrEnum):
     ORIGINAL_IMAGE = "original_image"
     JPEG_STRUCTURE = "jpeg_structure"
     JPEG_COEFFICIENTS = "jpeg_coefficients"
+    JPEG_DQ_MODES = "jpeg_dq_modes"
     IMAGE_COORDINATES = "image_coordinates"
     RESIDUAL_RASTER = "residual_raster"
     AUDIO_PRECISION = "audio_precision"
@@ -37,6 +38,7 @@ _IMAGE_CAPABILITIES = frozenset(
         ForensicCapability.ORIGINAL_IMAGE,
         ForensicCapability.JPEG_STRUCTURE,
         ForensicCapability.JPEG_COEFFICIENTS,
+        ForensicCapability.JPEG_DQ_MODES,
         ForensicCapability.IMAGE_COORDINATES,
         ForensicCapability.RESIDUAL_RASTER,
     }
@@ -57,6 +59,10 @@ _VIDEO_CAPABILITIES = _AUDIO_CAPABILITIES | frozenset(
     }
 )
 _DEPENDENCIES = {
+    ForensicCapability.JPEG_DQ_MODES: (
+        ForensicCapability.JPEG_STRUCTURE,
+        ForensicCapability.IMAGE_COORDINATES,
+    ),
     ForensicCapability.JPEG_STRUCTURE: (ForensicCapability.ORIGINAL_IMAGE,),
     ForensicCapability.JPEG_COEFFICIENTS: (
         ForensicCapability.JPEG_STRUCTURE,
@@ -131,6 +137,8 @@ class _BoundedValue(BaseModel):
     )
 
 
+_JPEG_DQ_NATIVE_LIMIT = 1 << 25
+_JPEG_DQ_MODES = tuple((u, v) for u in range(4) for v in range(4) if 1 <= u + v <= 3)
 _MAX_INDEX = (1 << 63) - 1
 _MAX_FORENSIC_MANIFEST_BYTES = 16_384
 _MAX_FORENSIC_METADATA_BYTES = 32_768

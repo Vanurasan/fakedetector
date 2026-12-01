@@ -162,7 +162,7 @@ _BUILT_IN_ANALYZER_DEFINITIONS = (
         ImageJpegDoubleQuantizationAnalyzer,
         settings_model=ImageJpegDoubleQuantizationSettings,
         preprocessing_requirements=PreprocessingRequirements(
-            forensic=frozenset({ForensicCapability.JPEG_COEFFICIENTS}),
+            forensic=frozenset({ForensicCapability.JPEG_DQ_MODES}),
         ),
         candidate_finding_types=frozenset({"jpeg_recompression_pattern"}),
         max_candidate_findings=1,

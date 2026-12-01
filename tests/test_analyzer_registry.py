@@ -296,16 +296,20 @@ def test_forensic_demand_is_closed_deduplicated_and_dq_only_is_active():
         video=[r.analyzer_id for r in production if MediaType.VIDEO in r.supported_media_types],
     )
     registry = AnalyzerRegistry(config, production)
+    dq_request = PreprocessingRequirements(forensic=frozenset({cap.JPEG_DQ_MODES}))
+    assert dq_request.forensic == frozenset(
+        {cap.JPEG_DQ_MODES, cap.JPEG_STRUCTURE, cap.IMAGE_COORDINATES, cap.ORIGINAL_IMAGE}
+    )
     for registration in production:
         assert registration.analyzer_version == "1.0.0"
         expected = (
-            request
+            dq_request
             if registration.analyzer_id == "image_jpeg_double_quantization"
             else PreprocessingRequirements()
         )
         assert registration.preprocessing_requirements == expected
     for media_type in MediaType:
-        expected = request if media_type is MediaType.IMAGE else PreprocessingRequirements()
+        expected = dq_request if media_type is MediaType.IMAGE else PreprocessingRequirements()
         assert registry.preprocessing_requirements(media_type) == expected
 
 

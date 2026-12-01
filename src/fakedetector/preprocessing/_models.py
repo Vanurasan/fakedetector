@@ -17,6 +17,8 @@ from fakedetector.domain import MediaType
 from fakedetector.intake.temporary_input import PreparedSourceRef
 from fakedetector.preprocessing._requirements import (
     _FORENSIC_POLICY,
+    _JPEG_DQ_MODES,
+    _JPEG_DQ_NATIVE_LIMIT,
     _MAX_FORENSIC_MANIFEST_BYTES,
     _MAX_FORENSIC_REPRESENTATIONS,
     _MAX_INDEX,
@@ -162,6 +164,8 @@ class JpegHeader(_BoundedValue):
         self,
         source_bytes: int,
         policy: ForensicResourcePolicy = _FORENSIC_POLICY,
+        *,
+        dq_modes: bool = False,
     ) -> JpegAllocation:
         """Bound output and MCU-padded native coefficient slots without decoding."""
         _checked_product(source_bytes, limit=policy.jpeg_input_bytes)
@@ -183,7 +187,7 @@ class JpegHeader(_BoundedValue):
             mcus,
             64,
             sum(c.horizontal_sampling * c.vertical_sampling for c in self.components),
-            limit=policy.jpeg_coefficients,
+            limit=_JPEG_DQ_NATIVE_LIMIT if dq_modes else policy.jpeg_coefficients,
         )
         return JpegAllocation(
             block_shapes=shapes,
@@ -205,17 +209,17 @@ class JpegAllocation(_BoundedValue):
             _checked_product(*shape, 64) for shape in self.block_shapes
         ):
             raise ValueError("JPEG coefficient estimate does not match shapes")
-        if (
-            not self.output_coefficients
-            <= self.native_coefficients
-            <= _FORENSIC_POLICY.jpeg_coefficients
-        ):
+        if not self.output_coefficients <= self.native_coefficients <= _JPEG_DQ_NATIVE_LIMIT:
             raise ValueError("JPEG coefficient allocation exceeds policy")
         return self
 
     @property
     def output_bytes(self) -> int:
         return self.output_coefficients * 4  # pyjpegio int32 projection
+
+    @property
+    def dq_mode_bytes(self) -> int:
+        return self.output_coefficients // 64 * len(_JPEG_DQ_MODES) * 2
 
     @property
     def native_coefficient_bytes(self) -> int:
@@ -233,7 +237,7 @@ class NumericArtifact(_BoundedValue):
 
     artifact_id: _ArtifactId
     shape: Annotated[tuple[_PositiveIndex, ...], Field(min_length=1, max_length=4)]
-    dtype: Literal["|u1", "<i4", "<i8", "<f8", "<c16"]
+    dtype: Literal["|u1", "<i2", "<i4", "<i8", "<f8", "<c16"]
 
     @model_validator(mode="after")
     def bounded(self) -> Self:
@@ -242,7 +246,7 @@ class NumericArtifact(_BoundedValue):
 
     @property
     def itemsize(self) -> int:
-        return {"|u1": 1, "<i4": 4, "<i8": 8, "<f8": 8, "<c16": 16}[self.dtype]
+        return {"|u1": 1, "<i2": 2, "<i4": 4, "<i8": 8, "<f8": 8, "<c16": 16}[self.dtype]
 
     @property
     def nbytes(self) -> int:
@@ -343,16 +347,19 @@ class ImageRasterDescriptor(_BoundedValue):
 
 
 class JpegCoefficientsDescriptor(_BoundedValue):
-    kind: Literal["jpeg_coefficients"] = "jpeg_coefficients"
+    kind: Literal["jpeg_coefficients", "jpeg_dq_modes"] = "jpeg_coefficients"
     header: JpegHeader
     planes: Annotated[tuple[NumericArtifact, ...], Field(min_length=1, max_length=4)]
     decode_quality: Literal["clean"] = "clean"
 
     @model_validator(mode="after")
     def layout(self) -> Self:
-        estimate = self.header.preflight(1)
+        compact = self.kind == "jpeg_dq_modes"
+        estimate = self.header.preflight(1, dq_modes=compact)
+        tail = (len(_JPEG_DQ_MODES),) if compact else (8, 8)
+        dtype = "<i2" if compact else "<i4"
         if len(self.planes) != len(estimate.block_shapes) or any(
-            plane.dtype != "<i4" or plane.shape != (*shape, 8, 8)
+            plane.dtype != dtype or plane.shape != (*shape, *tail)
             for plane, shape in zip(self.planes, estimate.block_shapes, strict=False)
         ):
             raise ValueError("coefficient planes must follow native SOF component order")
@@ -755,7 +762,9 @@ class ForensicManifest(_BoundedValue):
 
     source_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     media_type: MediaType
-    jpeg_coefficients_unavailable: Literal["coefficient_budget"] | None = None
+    jpeg_coefficients_unavailable: (
+        Literal["coefficient_budget", "dq_mode_budget", "dq_artifact_budget"] | None
+    ) = None
     representations: Annotated[
         tuple[ForensicRepresentation, ...],
         Field(min_length=1, max_length=_MAX_FORENSIC_REPRESENTATIONS),
@@ -812,11 +821,24 @@ class ForensicManifest(_BoundedValue):
                 self.media_type is not MediaType.IMAGE
                 or len(originals) != 1
                 or originals[0].jpeg is None
-                or any(isinstance(f, JpegCoefficientsDescriptor) for f in facts)
+                or any(
+                    isinstance(f, JpegCoefficientsDescriptor)
+                    and (
+                        f.kind == "jpeg_coefficients"
+                        or self.jpeg_coefficients_unavailable != "coefficient_budget"
+                    )
+                    for f in facts
+                )
             ):
                 raise ValueError("unavailable JPEG coefficients require only original JPEG facts")
+            # Only inputs outside the full-plane domain may decline DQ for
+            # insufficient artifact headroom. The parent owns the live byte ledger.
+            if self.jpeg_coefficients_unavailable == "dq_artifact_budget":
+                originals[0].jpeg.preflight(1, dq_modes=True)
             try:
-                originals[0].jpeg.preflight(1)
+                originals[0].jpeg.preflight(
+                    1, dq_modes=self.jpeg_coefficients_unavailable == "dq_mode_budget"
+                )
             except ValueError:
                 pass  # Only the checked allocation budget may explain this state.
             else:
